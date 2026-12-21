@@ -3,11 +3,11 @@ package pro.mikey.xray.core.mesh;
 import java.util.Map;
 import java.util.TreeMap;
 
-/// First fit allocator over a growable range, used to hand out space in the shared vertex buffer
+/// First fit allocator over a fixed range, used to hand out space in a vertex buffer
 public final class RangeAllocator {
     // Free ranges by start, never touching each other
     private final TreeMap<Integer, Integer> free = new TreeMap<>();
-    private int capacity;
+    private final int capacity;
     private int used;
 
     public RangeAllocator(int capacity) {
@@ -43,17 +43,6 @@ public final class RangeAllocator {
     public void release(int start, int size) {
         this.used -= size;
         this.addFree(start, size);
-    }
-
-    public void grow(int newCapacity) {
-        if (newCapacity <= this.capacity) {
-            throw new IllegalArgumentException("Can't grow from " + this.capacity + " to " + newCapacity);
-        }
-
-        int added = newCapacity - this.capacity;
-        int start = this.capacity;
-        this.capacity = newCapacity;
-        this.addFree(start, added);
     }
 
     public int capacity() {

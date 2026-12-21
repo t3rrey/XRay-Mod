@@ -49,6 +49,7 @@ public class ScanManageScreen extends GuiBase {
 
     public ScanManageScreen() {
         super(true);
+        this.setSideHeight(192);
 
         ScanStore scanStore = ScanController.INSTANCE.scanStore;
         scanStore.createDefaultsIfMissing();
@@ -86,7 +87,7 @@ public class ScanManageScreen extends GuiBase {
         icons.addChild(iconButton("clear", "xray.single.clear_all", "xray.tooltips.clear_all", btn -> this.confirmClearAll()));
         icons.addChild(iconButton("close", "xray.single.close", "xray.single.close", btn -> this.onClose()));
 
-        panel.addChild(SpacerElement.height(10));
+        panel.addChild(SpacerElement.height(4));
 
         panel.addChild(Button.builder(Component.translatable("xray.input.add"), (btn) -> {
                     minecraft.setScreen(new FindBlockScreen());
@@ -101,6 +102,14 @@ public class ScanManageScreen extends GuiBase {
                 })
                 .size(120, 20)
                 .tooltip(Tooltip.create(Component.translatable("xray.tooltips.show_lava")))
+                .build());
+
+        panel.addChild(Button.builder(outlinesLabel(), btn -> {
+                    ScanController.INSTANCE.toggleOutlines();
+                    btn.setMessage(outlinesLabel());
+                })
+                .size(120, 20)
+                .tooltip(Tooltip.create(Component.translatable("xray.tooltips.outlines")))
                 .build());
 
         this.distButtons = panel.addChild(Button.builder(Component.translatable("xray.input.distance", ScanController.INSTANCE.getVisualRadius()), btn -> {
@@ -137,6 +146,10 @@ public class ScanManageScreen extends GuiBase {
         panel.setPosition(getWidth() / 2 + 79, getHeight() / 2 - 80);
         panel.arrangeElements();
         panel.visitWidgets(this::addRenderableWidget);
+    }
+
+    private static Component outlinesLabel() {
+        return Component.translatable("xray.input.outlines", Component.translatable(ScanController.INSTANCE.isOutliningVeins() ? "xray.outlines.veins" : "xray.outlines.blocks"));
     }
 
     private static Component lootToggleLabel(LootTracker loot) {

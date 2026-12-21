@@ -13,12 +13,14 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.phys.AABB;
 import org.jetbrains.annotations.Nullable;
+import org.lwjgl.system.MemoryUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pro.mikey.xray.XRay;
 import pro.mikey.xray.compat.Compatability;
 import pro.mikey.xray.core.mesh.LineBuffer;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -169,29 +171,30 @@ public final class LootTracker {
         int blockX = SectionPos.sectionToBlockCoord(originX);
         int blockZ = SectionPos.sectionToBlockCoord(originZ);
 
-        LineBuffer lines = new LineBuffer(Math.max(1, this.containers.size()) * 12);
+        LineBuffer lines = new LineBuffer(this.containers.size() * 12);
+        for (Container container : this.containers) {
+            if (!filter.shows(container.state())) {
+                continue;
+            }
+
+            AABB box = container.box();
+            lines.box(
+                    (float) (box.minX - blockX), (float) box.minY, (float) (box.minZ - blockZ),
+                    (float) (box.maxX - blockX), (float) box.maxY, (float) (box.maxZ - blockZ),
+                    container.state() == LootState.UNLOOTED ? unlooted : looted, LINE_WIDTH
+            );
+        }
+
+        if (lines.lines() == 0) {
+            return null;
+        }
+
+        ByteBuffer vertices = lines.copy();
         try {
-            for (Container container : this.containers) {
-                if (!filter.shows(container.state())) {
-                    continue;
-                }
-
-                AABB box = container.box();
-                lines.box(
-                        (float) (box.minX - blockX), (float) box.minY, (float) (box.minZ - blockZ),
-                        (float) (box.maxX - blockX), (float) box.maxY, (float) (box.maxZ - blockZ),
-                        container.state() == LootState.UNLOOTED ? unlooted : looted, LINE_WIDTH
-                );
-            }
-
-            if (lines.lines() == 0) {
-                return null;
-            }
-
-            GpuBuffer buffer = RenderSystem.getDevice().createBuffer(() -> "XRay loot", GpuBuffer.USAGE_VERTEX, lines.view());
+            GpuBuffer buffer = RenderSystem.getDevice().createBuffer(() -> "XRay loot", GpuBuffer.USAGE_VERTEX, vertices);
             return new Mesh(buffer, lines.lines(), originX, originZ);
         } finally {
-            lines.free();
+            MemoryUtil.memFree(vertices);
         }
     }
 

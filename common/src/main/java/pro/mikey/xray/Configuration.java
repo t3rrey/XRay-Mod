@@ -45,6 +45,11 @@ public enum Configuration {
             .comment("When true, lava will automatically be added to the scan list when XRay is enabled.")
                     .build();
 
+    public final ConfigValue<Boolean> joinedOutlines = bool("joinedOutlines", () -> true)
+            .comment("When true, touching blocks get one outline around all of them. When false, every block gets its own box.")
+            .comment("One outline is easier to see through and a bit less to draw")
+                    .build();
+
     public final ConfigValue<Boolean> lootActive = bool("lootActive", () -> false)
             .comment("When true, loot containers will be shown when XRay is enabled. Needs Lootr.")
                     .build();

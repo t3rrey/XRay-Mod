@@ -19,6 +19,7 @@ NeoForge & Fabric based XRay mod designed to aid players who don't like the ore 
 - Add Blocks you're looking at! 
 - Searchable list of blocks you've added
 - Json store for the blocks you've added. Easy to edit and share!
+- Outlines whole veins, or every block on its own
 - Shows loot containers, filtered by whether you've looted them (with [Lootr](https://www.curseforge.com/minecraft/mc-mods/lootr))
 
 ## How to use

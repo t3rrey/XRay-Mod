@@ -4,34 +4,37 @@ import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 
-/// Growable off-heap buffer of lines in the layout of POSITION_COLOR_NORMAL_LINE_WIDTH. Written directly rather than
-/// with the game's BufferBuilder so the scanner threads can build meshes without touching anything owned by the render
-/// thread.
+/// Growable list of lines in the layout of POSITION_COLOR_NORMAL_LINE_WIDTH. Written directly rather than with the
+/// game's BufferBuilder so the scanner threads can build meshes without touching anything owned by the render thread.
+///
+/// Lines go into an array first and are copied out in one go. Every attribute is 4 bytes, and storing them one by one
+/// off-heap took longer than the rest of the scan put together.
 public final class LineBuffer {
-    public static final int VERTEX_BYTES = 24;
+    // Position, color, normal and width
+    private static final int VERTEX_INTS = 6;
     // The line shader widens each line into a quad, so both ends are in there twice
     public static final int VERTICES_PER_LINE = 4;
-    public static final int LINE_BYTES = VERTEX_BYTES * VERTICES_PER_LINE;
+    private static final int LINE_INTS = VERTEX_INTS * VERTICES_PER_LINE;
+    public static final int LINE_BYTES = LINE_INTS * Integer.BYTES;
     public static final int INDICES_PER_LINE = 6;
 
     private static final boolean LITTLE_ENDIAN = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
 
-    private long address;
-    private int capacity;
-    private int lines;
+    private int[] data;
+    private int size = 0;
 
     public LineBuffer(int initialLines) {
-        this.capacity = initialLines;
-        this.address = MemoryUtil.nmemAllocChecked((long) initialLines * LINE_BYTES);
+        this.data = new int[Math.max(1, initialLines) * LINE_INTS];
     }
 
     public int lines() {
-        return this.lines;
+        return this.size / LINE_INTS;
     }
 
     public void reset() {
-        this.lines = 0;
+        this.size = 0;
     }
 
     public void axisLine(float x, float y, float z, int axis, float length, int argb, float width) {
@@ -54,25 +57,28 @@ public final class LineBuffer {
     }
 
     private void line(float x1, float y1, float z1, float x2, float y2, float z2, int normal, int color, float width) {
-        if (this.lines == this.capacity) {
-            this.capacity *= 2;
-            this.address = MemoryUtil.nmemReallocChecked(this.address, (long) this.capacity * LINE_BYTES);
+        if (this.size == this.data.length) {
+            this.data = Arrays.copyOf(this.data, Math.multiplyExact(this.data.length, 2));
         }
 
-        long pointer = this.address + (long) this.lines++ * LINE_BYTES;
-        vertex(pointer, x1, y1, z1, color, normal, width);
-        vertex(pointer + VERTEX_BYTES, x1, y1, z1, color, normal, width);
-        vertex(pointer + VERTEX_BYTES * 2, x2, y2, z2, color, normal, width);
-        vertex(pointer + VERTEX_BYTES * 3, x2, y2, z2, color, normal, width);
+        int[] data = this.data;
+        int index = this.size;
+        this.size = index + LINE_INTS;
+
+        int widthBits = Float.floatToRawIntBits(width);
+        vertex(data, index, x1, y1, z1, color, normal, widthBits);
+        vertex(data, index + VERTEX_INTS, x1, y1, z1, color, normal, widthBits);
+        vertex(data, index + VERTEX_INTS * 2, x2, y2, z2, color, normal, widthBits);
+        vertex(data, index + VERTEX_INTS * 3, x2, y2, z2, color, normal, widthBits);
     }
 
-    private static void vertex(long pointer, float x, float y, float z, int color, int normal, float width) {
-        MemoryUtil.memPutFloat(pointer, x);
-        MemoryUtil.memPutFloat(pointer + 4, y);
-        MemoryUtil.memPutFloat(pointer + 8, z);
-        MemoryUtil.memPutInt(pointer + 12, color);
-        MemoryUtil.memPutInt(pointer + 16, normal);
-        MemoryUtil.memPutFloat(pointer + 20, width);
+    private static void vertex(int[] data, int index, float x, float y, float z, int color, int normal, int width) {
+        data[index] = Float.floatToRawIntBits(x);
+        data[index + 1] = Float.floatToRawIntBits(y);
+        data[index + 2] = Float.floatToRawIntBits(z);
+        data[index + 3] = color;
+        data[index + 4] = normal;
+        data[index + 5] = width;
     }
 
     /// The vertex attribute wants r, g, b, a in memory order
@@ -81,21 +87,10 @@ public final class LineBuffer {
         return LITTLE_ENDIAN ? Integer.reverseBytes(rgba) : rgba;
     }
 
-    /// The lines written so far. Only valid until the next write.
-    public ByteBuffer view() {
-        return MemoryUtil.memByteBuffer(this.address, this.lines * LINE_BYTES);
-    }
-
-    /// Exactly sized copy that can be handed to another thread, which has to free it
+    /// Off-heap copy of the lines, which can be handed to another thread. Has to be freed with [MemoryUtil#memFree].
     public ByteBuffer copy() {
-        ByteBuffer copy = MemoryUtil.memAlloc(this.lines * LINE_BYTES);
-        MemoryUtil.memCopy(this.address, MemoryUtil.memAddress(copy), copy.capacity());
+        ByteBuffer copy = MemoryUtil.memAlloc(Math.multiplyExact(this.size, Integer.BYTES));
+        copy.asIntBuffer().put(this.data, 0, this.size);
         return copy;
-    }
-
-    public void free() {
-        MemoryUtil.nmemFree(this.address);
-        this.address = 0;
-        this.capacity = 0;
     }
 }

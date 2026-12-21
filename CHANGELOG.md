@@ -10,6 +10,7 @@ A fork of 26.1.0.2 built for All the Mods 11 1.0.0 (Minecraft 26.1.2, NeoForge 2
   - Covers everything Lootr handles, including minecarts, item frames, pots, suspicious blocks and other mods' containers
   - The overlay shows how many of each are in range
   - Colors can be changed in `xray-client.json`
+- Touching blocks of the same kind get one outline around the whole vein, which is easier to see through and a bit less to draw. The "Outlines" button in the XRay menu switches back to a box around every block
 - Scan list entries can be a block tag (`xray:block_tag`), which covers every block in it
 
 ### Changed
@@ -21,13 +22,13 @@ A fork of 26.1.0.2 built for All the Mods 11 1.0.0 (Minecraft 26.1.2, NeoForge 2
   - Parts of a chunk that can't contain anything on the list are skipped without looking at their blocks
   - Outlines are built on the scanner threads instead of the render thread
 - Rewrote rendering:
-  - Edges shared between blocks are drawn once, and edges in a row are drawn as a single line. It looks the same
-  - All outlines share one vertex buffer and transform, so there are only a few draw calls
+  - Edges shared between blocks are drawn once, and edges in a row are drawn as a single line
+  - Parts of a chunk above or below the screen are skipped
+  - Outlines share a few large vertex buffers and one transform, and neighbouring ones are drawn together
 - Changing a setting keeps the current outlines on screen until the new ones are ready
 
 ### Fixed
 
-- Allthemodium, vibranium and unobtainium ores missing from the default list
 - Block changes on the singleplayer server's thread modifying outlines while they were being drawn
 - Outlines not updating when a block changed while its chunk was being scanned, or when the server sent a chunk again
 

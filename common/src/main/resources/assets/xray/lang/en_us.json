@@ -37,6 +37,9 @@
   "xray.input.add": "Add Block",
   "xray.input.distance": "Distance: %s",
   "xray.input.show-lava": "Show Lava: %s",
+  "xray.input.outlines": "Outlines: %s",
+  "xray.outlines.veins": "Veins",
+  "xray.outlines.blocks": "Blocks",
   "xray.input.show-loot": "Show Loot: %s",
   "xray.input.loot-filter": "Loot: %s",
   "xray.input.toggle_oredict": "Use Dictionary",
@@ -66,6 +69,7 @@
 
   "xray.tooltips.add_block": "Pick a block to add to the XRay list.\nThe block in your hand and the block you're\nlooking at are shown at the top.",
   "xray.tooltips.show_lava": "Displays lava in RED like a normal block.\nWatch out! It's hot.",
+  "xray.tooltips.outlines": "Veins: one outline around touching blocks.\nBlocks: a box around every block.\nVeins are easier to see through.",
   "xray.tooltips.show_loot": "Shows every loot container in range.\nOnes you haven't opened and ones you\nhave are in different colors.",
   "xray.tooltips.loot_filter": "Choose between all loot, only what you\nhaven't opened yet, or only what you have.",
   "xray.tooltips.distance": "Warning: Larger radius will lag for a second whilst updating.",

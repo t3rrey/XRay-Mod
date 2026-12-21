@@ -10,14 +10,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public class RangeAllocatorTest {
     @Test
-    void failsWhenFullUntilGrown() {
+    void failsWhenFull() {
         var allocator = new RangeAllocator(10);
         assertEquals(0, allocator.allocate(8));
         assertEquals(-1, allocator.allocate(4));
-
-        allocator.grow(20);
-        assertEquals(8, allocator.allocate(12));
-        assertEquals(20, allocator.used());
+        assertEquals(8, allocator.allocate(2));
+        assertEquals(10, allocator.used());
     }
 
     @Test
@@ -37,7 +35,7 @@ public class RangeAllocatorTest {
     @Test
     void neverHandsOutOverlappingRanges() {
         var random = new Random(11);
-        var allocator = new RangeAllocator(1000);
+        var allocator = new RangeAllocator(10_000);
         List<int[]> ranges = new ArrayList<>();
         boolean[] taken = new boolean[1 << 16];
 
@@ -53,9 +51,8 @@ public class RangeAllocatorTest {
 
             int size = 1 + random.nextInt(60);
             int start = allocator.allocate(size);
-            while (start < 0) {
-                allocator.grow(allocator.capacity() * 2);
-                start = allocator.allocate(size);
+            if (start < 0) {
+                continue;
             }
 
             for (int j = 0; j < size; j++) {

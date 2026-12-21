@@ -24,6 +24,7 @@ public abstract class GuiBase extends Screen {
 
     private boolean hasSide;
     private String sideTitle = "";
+    private int sideHeight = 180;
     private int backgroundWidth = 229;
     private int backgroundHeight = 235;
 
@@ -52,7 +53,7 @@ public abstract class GuiBase extends Screen {
         int width = this.width;
         int height = this.height;
         if (this.hasSide) {
-            guiGraphics.blit(RenderPipelines.GUI_TEXTURED, getBackground(), width / 2 + 60, height / 2 - 180 / 2, 0, 0, 150, 180, 150, 180);
+            guiGraphics.blit(RenderPipelines.GUI_TEXTURED, getBackground(), width / 2 + 60, height / 2 - 180 / 2, 0, 0, 150, this.sideHeight, 150, this.sideHeight);
             guiGraphics.blit(RenderPipelines.GUI_TEXTURED, getBackground(), width / 2 - 150, height / 2 - 118, 0, 0, this.backgroundWidth, this.backgroundHeight, this.backgroundWidth, this.backgroundHeight);
 
             if (hasSideTitle())
@@ -107,6 +108,11 @@ public abstract class GuiBase extends Screen {
 
     protected void setSideTitle(String title) {
         this.sideTitle = title;
+    }
+
+    /// Grows downwards from the default of 180
+    protected void setSideHeight(int height) {
+        this.sideHeight = height;
     }
 
     public void setSize(int width, int height) {

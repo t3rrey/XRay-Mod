@@ -36,7 +36,7 @@ public enum ScanController {
     private static final int MAX_ORIGIN_DISTANCE = 128;
 
     // Finished chunks can land in bursts, so spread the uploads over a few frames
-    private static final int UPLOAD_BYTES_PER_FRAME = 4 * 1024 * 1024;
+    private static final long UPLOAD_NANOS_PER_FRAME = TimeUnit.MILLISECONDS.toNanos(2);
 
     private final int maxStepsToScan = 5;
 
@@ -116,6 +116,14 @@ public enum ScanController {
         XRay.config().lavaActive.set(!XRay.config().lavaActive.get());
     }
 
+    public boolean isOutliningVeins() {
+        return XRay.config().joinedOutlines.get();
+    }
+
+    public void toggleOutlines() {
+        XRay.config().joinedOutlines.set(!XRay.config().joinedOutlines.get());
+    }
+
     public int getRadius() {
         return Mth.clamp(XRay.config().radius.get(), 0, maxStepsToScan) * 3;
     }
@@ -179,7 +187,7 @@ public enum ScanController {
 
             // Chunks keep their current outlines until the new scan replaces them, so nothing flickers
             BlockColorTable table = BlockColorTable.build(this.scanStore.activeScanTargets(), this.isLavaActive());
-            this.session = new ScanSession(table, current == null ? centre.x() : current.originX(), current == null ? centre.z() : current.originZ());
+            this.session = new ScanSession(table, this.isOutliningVeins(), current == null ? centre.x() : current.originX(), current == null ? centre.z() : current.originZ());
             this.chunks.values().forEach(TrackedChunk::invalidate);
             this.sweepNeeded = true;
         }
@@ -245,9 +253,13 @@ public enum ScanController {
 
     /// Uploads finished scans, called at the start of every frame
     void processFinished() {
-        int uploaded = 0;
+        if (this.finished.isEmpty()) {
+            return;
+        }
+
+        long start = System.nanoTime();
         ChunkScanTask.Result result;
-        while (uploaded < UPLOAD_BYTES_PER_FRAME && (result = this.finished.poll()) != null) {
+        while (System.nanoTime() - start < UPLOAD_NANOS_PER_FRAME && (result = this.finished.poll()) != null) {
             try {
                 TrackedChunk tracked = this.chunks.get(ChunkPos.pack(result.chunkX(), result.chunkZ()));
                 if (tracked == null || result.session() != this.session) {
@@ -269,7 +281,6 @@ public enum ScanController {
 
                 tracked.shownVersion = result.version();
                 OutlineRender.replace(tracked, result);
-                uploaded += result.mesh() == null ? 0 : result.mesh().remaining();
             } finally {
                 result.free();
             }

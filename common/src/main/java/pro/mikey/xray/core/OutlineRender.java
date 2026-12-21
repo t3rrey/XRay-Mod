@@ -59,10 +59,12 @@ public class OutlineRender {
 
 	// Kept in the order they're in the buffer, so outlines next to each other can go in the same draw
 	private static final List<Outline> OUTLINES = new ArrayList<>();
+	private static final Comparator<Outline> BUFFER_ORDER = Comparator.<Outline>comparingInt(outline -> outline.slot.page().order).thenComparingInt(outline -> outline.slot.start());
 	private static boolean outlinesUnsorted = false;
 
-	// First line and line count of each draw, reused between frames
+	// First line and line count of each draw, and the page it's in. Reused between frames.
 	private static int[] draws = new int[64];
+	private static OutlineArena.Page[] drawPages = new OutlineArena.Page[32];
 
 	@Nullable
 	private static GpuBuffer noFogBuffer = null;
@@ -119,8 +121,13 @@ public class OutlineRender {
 			renderPass.setIndexBuffer(indexBuffer, indices.type());
 
 			if (drawCount > 0) {
-				renderPass.setVertexBuffer(0, ARENA.buffer());
+				OutlineArena.Page page = null;
 				for (int i = 0; i < drawCount; i++) {
+					if (drawPages[i] != page) {
+						page = drawPages[i];
+						renderPass.setVertexBuffer(0, page.buffer);
+					}
+
 					renderPass.drawIndexed(draws[i * 2] * LineBuffer.VERTICES_PER_LINE, 0, draws[i * 2 + 1] * LineBuffer.INDICES_PER_LINE, 1);
 				}
 			}
@@ -140,44 +147,55 @@ public class OutlineRender {
 		}
 
 		if (outlinesUnsorted) {
-			OUTLINES.sort(Comparator.comparingInt(outline -> outline.start));
+			OUTLINES.sort(BUFFER_ORDER);
 			outlinesUnsorted = false;
 		}
 
 		Frustum frustum = Minecraft.getInstance().gameRenderer.getGameRenderState().levelRenderState.cameraRenderState.cullFrustum;
 		int count = 0;
 		int end = -1;
+		OutlineArena.Page page = null;
 
 		for (Outline outline : OUTLINES) {
 			if (!frustum.isVisible(outline.bounds)) {
 				continue;
 			}
 
-			int start = outline.start;
-			int remaining = outline.lines;
-
-			// Carry on with the previous draw when this follows straight on from it
-			if (start == end) {
-				int added = Math.min(remaining, MAX_LINES_PER_DRAW - draws[count * 2 - 1]);
-				draws[count * 2 - 1] += added;
-				start += added;
-				remaining -= added;
-			}
-
-			while (remaining > 0) {
-				if (count * 2 == draws.length) {
-					draws = Arrays.copyOf(draws, draws.length * 2);
+			for (Part part : outline.parts) {
+				// With only the one it's the same as what was just checked
+				if (outline.parts.length > 1 && !frustum.isVisible(part.bounds)) {
+					continue;
 				}
 
-				int lines = Math.min(remaining, MAX_LINES_PER_DRAW);
-				draws[count * 2] = start;
-				draws[count * 2 + 1] = lines;
-				count++;
-				start += lines;
-				remaining -= lines;
-			}
+				int start = part.start;
+				int remaining = part.lines;
 
-			end = outline.start + outline.lines;
+				// Carry on with the previous draw when this follows straight on from it
+				if (start == end && outline.slot.page() == page) {
+					int added = Math.min(remaining, MAX_LINES_PER_DRAW - draws[count * 2 - 1]);
+					draws[count * 2 - 1] += added;
+					start += added;
+					remaining -= added;
+				}
+
+				while (remaining > 0) {
+					if (count * 2 == draws.length) {
+						draws = Arrays.copyOf(draws, draws.length * 2);
+						drawPages = Arrays.copyOf(drawPages, drawPages.length * 2);
+					}
+
+					int lines = Math.min(remaining, MAX_LINES_PER_DRAW);
+					draws[count * 2] = start;
+					draws[count * 2 + 1] = lines;
+					drawPages[count] = outline.slot.page();
+					count++;
+					start += lines;
+					remaining -= lines;
+				}
+
+				end = part.start + part.lines;
+				page = outline.slot.page();
+			}
 		}
 
 		return count;
@@ -209,17 +227,24 @@ public class OutlineRender {
 
 		int blockX = SectionPos.sectionToBlockCoord(chunk.x);
 		int blockZ = SectionPos.sectionToBlockCoord(chunk.z);
-		// Only as tall as the outlines inside it, so culling can skip it when they're all off screen
-		AABB bounds = new AABB(blockX, result.minY(), blockZ, blockX + 16, result.maxY(), blockZ + 16);
+		OutlineArena.Slot slot = ARENA.upload(result.mesh());
 
-		chunk.outline = new Outline(ARENA.upload(result.mesh()), result.mesh().remaining() / LineBuffer.LINE_BYTES, bounds);
+		// Only as tall as the outlines inside them, so culling can skip whatever is off screen
+		Part[] parts = new Part[result.slices().size()];
+		for (int i = 0; i < parts.length; i++) {
+			ChunkScanTask.Slice slice = result.slices().get(i);
+			AABB bounds = new AABB(blockX, slice.minY(), blockZ, blockX + 16, slice.maxY(), blockZ + 16);
+			parts[i] = new Part(slot.start() + slice.start(), slice.lines(), bounds);
+		}
+
+		chunk.outline = new Outline(slot, parts, parts[0].bounds.minmax(parts[parts.length - 1].bounds));
 		OUTLINES.add(chunk.outline);
 		outlinesUnsorted = true;
 	}
 
 	static void remove(ScanController.TrackedChunk chunk) {
 		if (chunk.outline != null) {
-			ARENA.release(chunk.outline.start, chunk.outline.lines);
+			ARENA.release(chunk.outline.slot);
 			OUTLINES.remove(chunk.outline);
 			chunk.outline = null;
 		}
@@ -227,24 +252,27 @@ public class OutlineRender {
 
 	static void clear() {
 		OUTLINES.clear();
+		Arrays.fill(drawPages, null);
 		ARENA.close();
 	}
 
-	/// Lines currently in the vertex buffer, whether they're on screen or not
+	/// Lines the vertex buffers have room for
+	public static int lineCapacity() {
+		return ARENA.capacity();
+	}
+
+	/// Lines currently in the vertex buffers, whether they're on screen or not
 	public static int lineCount() {
 		return ARENA.usedLines();
 	}
 
-	/// Where a chunk's lines are in the shared vertex buffer
-	static final class Outline {
-		private final int start;
-		private final int lines;
-		private final AABB bounds;
+	/// Where a chunk's lines are in the shared vertex buffers
+	///
+	/// @param parts lowest first, following on from each other in the buffer
+	record Outline(OutlineArena.Slot slot, Part[] parts, AABB bounds) {
+	}
 
-		private Outline(int start, int lines, AABB bounds) {
-			this.start = start;
-			this.lines = lines;
-			this.bounds = bounds;
-		}
+	/// @param start first line in the page
+	private record Part(int start, int lines, AABB bounds) {
 	}
 }
