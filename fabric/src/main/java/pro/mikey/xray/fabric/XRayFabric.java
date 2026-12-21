@@ -1,12 +1,14 @@
 package pro.mikey.xray.fabric;
 
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.CommonLifecycleEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 import pro.mikey.xray.ClientController;
@@ -22,10 +24,12 @@ public class XRayFabric implements ClientModInitializer {
     public void onInitializeClient() {
         XRay.INSTANCE.init();
 
-        KeyMappingHelper.registerKeyMapping(XRay.OPEN_GUI_KEY);
-        KeyMappingHelper.registerKeyMapping(XRay.TOGGLE_KEY);
+        XRay.KEYS.forEach(KeyMappingHelper::registerKeyMapping);
 
         ClientTickEvents.END_CLIENT_TICK.register(this::clientTickEvent);
+        ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> ScanController.INSTANCE.onChunkLoaded(chunk.getPos().x(), chunk.getPos().z()));
+        ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> ScanController.INSTANCE.onChunkUnloaded(chunk.getPos().x(), chunk.getPos().z()));
+        CommonLifecycleEvents.TAGS_LOADED.register((registries, client) -> ScanController.INSTANCE.onTagsUpdated());
         ClientLifecycleEvents.CLIENT_STARTED.register((mc) -> ClientController.onSetup());
         LevelRenderEvents.AFTER_TRANSLUCENT_FEATURES.register(this::renderOverlay);
 
@@ -36,20 +40,8 @@ public class XRayFabric implements ClientModInitializer {
         OutlineRender.renderBlocks();
     }
 
-
     private void clientTickEvent(Minecraft mc) {
-        if (mc.player == null || mc.level == null || mc.screen != null) {
-            return;
-        }
-
+        XRay.INSTANCE.handleKeys();
         ScanController.INSTANCE.requestBlockFinder(false);
-
-        while (XRay.OPEN_GUI_KEY.consumeClick()) {
-            XRay.INSTANCE.onOpenGuiKeyPressed();
-        }
-
-        while (XRay.TOGGLE_KEY.consumeClick()) {
-            XRay.INSTANCE.onToggleKeyPressed();
-        }
     }
 }

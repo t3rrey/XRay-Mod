@@ -12,25 +12,23 @@ import com.mojang.blaze3d.shaders.UniformType;
 import com.mojang.blaze3d.systems.RenderPass;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.GpuTextureView;
-import com.mojang.blaze3d.vertex.*;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.DynamicUniforms;
-import net.minecraft.client.renderer.ShapeRenderer;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.fog.FogRenderer;
-import net.minecraft.world.level.ChunkPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
-import net.minecraft.world.phys.shapes.Shapes;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
-import org.joml.Matrix4fc;
 import org.joml.Vector3f;
 import org.joml.Vector4f;
 import org.lwjgl.system.MemoryStack;
 import pro.mikey.xray.XRay;
+import pro.mikey.xray.core.loot.LootTracker;
+import pro.mikey.xray.core.mesh.LineBuffer;
 
-import java.io.Closeable;
 import java.util.*;
 
 public class OutlineRender {
@@ -50,84 +48,65 @@ public class OutlineRender {
 			.withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, false))
 			.build();
 
-	// Building one chunk's outlines is quick, but a burst of finished scans can land in the same frame, so spread them out
-	private static final int MAX_BUILDS_PER_FRAME = 8;
+	// Keeps the shared index buffer small enough for 16 bit indices, larger draws are split up
+	private static final int MAX_LINES_PER_DRAW = (1 << 16) / LineBuffer.VERTICES_PER_LINE;
 
-	private static final Map<ChunkPos, VBOHolder> vertexBuffers = new HashMap<>();
+	private static final Vector4f WHITE = new Vector4f(1.0F, 1.0F, 1.0F, 1.0F);
+	private static final Vector3f NO_OFFSET = new Vector3f();
+	private static final Matrix4f IDENTITY = new Matrix4f();
 
-	private static final Set<ChunkPos> chunksToRefresh = Collections.synchronizedSet(new HashSet<>());
+	private static final OutlineArena ARENA = new OutlineArena();
 
-	// Vertices are baked relative to the chunk's corner, the camera offset is applied when drawing
-	private static final PoseStack IDENTITY = new PoseStack();
+	// Kept in the order they're in the buffer, so outlines next to each other can go in the same draw
+	private static final List<Outline> OUTLINES = new ArrayList<>();
+	private static boolean outlinesUnsorted = false;
+
+	// First line and line count of each draw, reused between frames
+	private static int[] draws = new int[64];
 
 	@Nullable
 	private static GpuBuffer noFogBuffer = null;
 
 	public static void renderBlocks() {
-		if (!ScanController.INSTANCE.isActive() || Minecraft.getInstance().player == null) {
+		ScanController controller = ScanController.INSTANCE;
+		if (!controller.isActive()) {
 			return;
 		}
 
-		processRefreshes();
+		controller.processFinished();
 
-		// The scanner threads write to this, so copy it under its lock
-		List<Map.Entry<ChunkPos, Map<Long, OutlineRenderTarget>>> entries;
-		var renderList = ScanController.INSTANCE.syncRenderList;
-		synchronized (renderList) {
-			if (renderList.isEmpty()) {
-				return;
-			}
+		ScanSession session = controller.session();
+		if (session == null) {
+			return;
+		}
 
-			entries = new ArrayList<>(renderList.entrySet());
+		LootTracker.Mesh loot = controller.loot.mesh(session.originX(), session.originZ());
+		int drawCount = collectVisible();
+		if (drawCount == 0 && loot == null) {
+			return;
 		}
 
 		// We use the camera position instead of the player as freecam mods might move the camera but not the player.
+		// The offset is worked out in double precision before narrowing to float.
 		Vec3 cameraPos = Minecraft.getInstance().gameRenderer.getMainCamera().position();
-		buildMissing(entries);
+		Matrix4f transform = new Matrix4f(RenderSystem.getModelViewStack()).translate(
+				(float) (SectionPos.sectionToBlockCoord(session.originX()) - cameraPos.x()),
+				(float) -cameraPos.y(),
+				(float) (SectionPos.sectionToBlockCoord(session.originZ()) - cameraPos.z())
+		);
+		GpuBufferSlice transformSlice = RenderSystem.getDynamicUniforms().writeTransform(transform, WHITE, NO_OFFSET, IDENTITY);
 
-		Frustum frustum = Minecraft.getInstance().gameRenderer.getGameRenderState().levelRenderState.cameraRenderState.cullFrustum;
-		Matrix4fc modelView = RenderSystem.getModelViewStack();
-
-		List<VBOHolder> visible = new ArrayList<>();
-		List<DynamicUniforms.Transform> transforms = new ArrayList<>();
-		int maxIndexCount = 0;
-
-		for (var entry : entries) {
-			ChunkPos chunkPos = entry.getKey();
-			VBOHolder holder = vertexBuffers.get(chunkPos);
-			if (holder == null || holder.vertexBuffer == null || holder.indexCount == 0) {
-				continue;
-			}
-
-			// Support for frustum culling.
-			if (!frustum.isVisible(holder.bounds)) {
-				continue;
-			}
-
-			// Translate to the chunk's offset from the camera, worked out in double precision before narrowing to float
-			Matrix4f transform = new Matrix4f(modelView).translate(
-					(float) (chunkPos.getMinBlockX() - cameraPos.x()),
-					(float) -cameraPos.y(),
-					(float) (chunkPos.getMinBlockZ() - cameraPos.z())
-			);
-
-			visible.add(holder);
-			transforms.add(new DynamicUniforms.Transform(transform, new Vector4f(1.0F, 1.0F, 1.0F, 1.0F), new Vector3f(), new Matrix4f()));
-			maxIndexCount = Math.max(maxIndexCount, holder.indexCount);
+		int largestDraw = loot == null ? 0 : loot.lines();
+		for (int i = 0; i < drawCount; i++) {
+			largestDraw = Math.max(largestDraw, draws[i * 2 + 1]);
 		}
 
-		if (visible.isEmpty()) {
-			return;
-		}
-
-		GpuBufferSlice[] transformSlices = RenderSystem.getDynamicUniforms().writeTransforms(transforms.toArray(DynamicUniforms.Transform[]::new));
 		RenderSystem.AutoStorageIndexBuffer indices = RenderSystem.getSequentialBuffer(VertexFormat.Mode.LINES);
-		GpuBuffer indexBuffer = indices.getBuffer(maxIndexCount);
+		GpuBuffer indexBuffer = indices.getBuffer(largestDraw * LineBuffer.INDICES_PER_LINE);
 
 		GpuTextureView colorTextureView = Minecraft.getInstance().getMainRenderTarget().getColorTextureView();
 		GpuTextureView depthTextureView = Minecraft.getInstance().getMainRenderTarget().getDepthTextureView();
 
-		// One pass for every chunk, only the vertex buffer and transform change between draws
 		try (RenderPass renderPass = RenderSystem.getDevice()
 				.createCommandEncoder()
 				.createRenderPass(() -> "xray", colorTextureView, OptionalInt.empty(), depthTextureView, OptionalDouble.empty())) {
@@ -136,84 +115,72 @@ public class OutlineRender {
 			RenderSystem.bindDefaultUniforms(renderPass);
 			// Outlines stay fully visible however far into the fog they are
 			renderPass.setUniform("Fog", noFog());
+			renderPass.setUniform("DynamicTransforms", transformSlice);
 			renderPass.setIndexBuffer(indexBuffer, indices.type());
 
-			for (int i = 0; i < visible.size(); i++) {
-				VBOHolder holder = visible.get(i);
-				renderPass.setVertexBuffer(0, holder.vertexBuffer);
-				renderPass.setUniform("DynamicTransforms", transformSlices[i]);
-				renderPass.drawIndexed(0, 0, holder.indexCount, 1);
+			if (drawCount > 0) {
+				renderPass.setVertexBuffer(0, ARENA.buffer());
+				for (int i = 0; i < drawCount; i++) {
+					renderPass.drawIndexed(draws[i * 2] * LineBuffer.VERTICES_PER_LINE, 0, draws[i * 2 + 1] * LineBuffer.INDICES_PER_LINE, 1);
+				}
+			}
+
+			// Last, so loot shows over everything else
+			if (loot != null) {
+				renderPass.setVertexBuffer(0, loot.buffer());
+				renderPass.drawIndexed(0, 0, loot.lines() * LineBuffer.INDICES_PER_LINE, 1);
 			}
 		}
 	}
 
-	private static void processRefreshes() {
-		if (chunksToRefresh.isEmpty()) {
-			return;
+	/// Works out the draws needed for the outlines on screen
+	private static int collectVisible() {
+		if (OUTLINES.isEmpty()) {
+			return 0;
 		}
 
-		// The scanner threads add to this, so take a copy and clear it in one go under the lock
-		List<ChunkPos> refreshing;
-		synchronized (chunksToRefresh) {
-			refreshing = new ArrayList<>(chunksToRefresh);
-			chunksToRefresh.clear();
+		if (outlinesUnsorted) {
+			OUTLINES.sort(Comparator.comparingInt(outline -> outline.start));
+			outlinesUnsorted = false;
 		}
 
-		// Clear the vertex buffers for the chunks that need to be refreshed
-		for (ChunkPos pos : refreshing) {
-			VBOHolder holder = vertexBuffers.remove(pos);
-			if (holder != null) {
-				holder.close();
+		Frustum frustum = Minecraft.getInstance().gameRenderer.getGameRenderState().levelRenderState.cameraRenderState.cullFrustum;
+		int count = 0;
+		int end = -1;
+
+		for (Outline outline : OUTLINES) {
+			if (!frustum.isVisible(outline.bounds)) {
+				continue;
 			}
-		}
-	}
 
-	/// Builds vertex buffers for chunks that don't have one yet, nearest the camera first, up to the per frame budget
-	private static void buildMissing(List<Map.Entry<ChunkPos, Map<Long, OutlineRenderTarget>>> entries) {
-		List<Map.Entry<ChunkPos, Map<Long, OutlineRenderTarget>>> missing = new ArrayList<>();
-		for (var entry : entries) {
-			if (!entry.getValue().isEmpty() && !vertexBuffers.containsKey(entry.getKey())) {
-				missing.add(entry);
+			int start = outline.start;
+			int remaining = outline.lines;
+
+			// Carry on with the previous draw when this follows straight on from it
+			if (start == end) {
+				int added = Math.min(remaining, MAX_LINES_PER_DRAW - draws[count * 2 - 1]);
+				draws[count * 2 - 1] += added;
+				start += added;
+				remaining -= added;
 			}
+
+			while (remaining > 0) {
+				if (count * 2 == draws.length) {
+					draws = Arrays.copyOf(draws, draws.length * 2);
+				}
+
+				int lines = Math.min(remaining, MAX_LINES_PER_DRAW);
+				draws[count * 2] = start;
+				draws[count * 2 + 1] = lines;
+				count++;
+				start += lines;
+				remaining -= lines;
+			}
+
+			end = outline.start + outline.lines;
 		}
 
-		if (missing.size() > MAX_BUILDS_PER_FRAME) {
-			ChunkPos cameraChunk = ChunkPos.containing(Minecraft.getInstance().gameRenderer.getMainCamera().blockPosition());
-			missing.sort(Comparator.comparingInt(entry -> entry.getKey().distanceSquared(cameraChunk)));
-		}
-
-		for (int i = 0; i < Math.min(missing.size(), MAX_BUILDS_PER_FRAME); i++) {
-			var entry = missing.get(i);
-			vertexBuffers.put(entry.getKey(), build(entry.getKey(), entry.getValue().values()));
-		}
-	}
-
-	private static VBOHolder build(ChunkPos chunkPos, Collection<OutlineRenderTarget> outlines) {
-		BufferBuilder bufferBuilder = Tesselator.getInstance().begin(NO_DEPTH_LINES_PIPELINE.getVertexFormatMode(), NO_DEPTH_LINES_PIPELINE.getVertexFormat());
-
-		final int originX = chunkPos.getMinBlockX(), originZ = chunkPos.getMinBlockZ();
-		int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
-
-		for (var outline : new ArrayList<>(outlines)) {
-			ShapeRenderer.renderShape(IDENTITY, bufferBuilder, Shapes.block(), outline.x() - originX, outline.y(), outline.z() - originZ, outline.color(), 1f);
-			minY = Math.min(minY, outline.y());
-			maxY = Math.max(maxY, outline.y());
-		}
-
-		// Only as tall as the outlines inside it, so culling can skip it when they're all off screen
-		AABB bounds = new AABB(originX, minY, originZ, originX + 16, maxY + 1, originZ + 16);
-
-		MeshData meshData = bufferBuilder.build();
-		if (meshData == null) {
-			return new VBOHolder(null, 0, bounds);
-		}
-
-		try (meshData) {
-			GpuBuffer vertexBuffer = RenderSystem.getDevice()
-					.createBuffer(() -> "Xray vertex buffer", GpuBuffer.USAGE_VERTEX, meshData.vertexBuffer());
-
-			return new VBOHolder(vertexBuffer, meshData.drawState().indexCount(), bounds);
-		}
+		return count;
 	}
 
 	/// A fog uniform that never fogs anything
@@ -232,34 +199,52 @@ public class OutlineRender {
 		return noFogBuffer.slice(0, FogRenderer.FOG_UBO_SIZE);
 	}
 
-	public static void clearVBOs() {
-		for (VBOHolder holder : vertexBuffers.values()) {
-			if (holder != null) {
-				holder.close();
-			}
-		}
-		vertexBuffers.clear();
-	}
+	/// Swaps a chunk's outlines for the ones from a finished scan
+	static void replace(ScanController.TrackedChunk chunk, ChunkScanTask.Result result) {
+		remove(chunk);
 
-	public static void clearVBOsFor(List<ChunkPos> removedChunks) {
-		if (removedChunks.isEmpty()) {
+		if (result.mesh() == null) {
 			return;
 		}
 
-		chunksToRefresh.addAll(removedChunks);
+		int blockX = SectionPos.sectionToBlockCoord(chunk.x);
+		int blockZ = SectionPos.sectionToBlockCoord(chunk.z);
+		// Only as tall as the outlines inside it, so culling can skip it when they're all off screen
+		AABB bounds = new AABB(blockX, result.minY(), blockZ, blockX + 16, result.maxY(), blockZ + 16);
+
+		chunk.outline = new Outline(ARENA.upload(result.mesh()), result.mesh().remaining() / LineBuffer.LINE_BYTES, bounds);
+		OUTLINES.add(chunk.outline);
+		outlinesUnsorted = true;
 	}
 
-	public static void refreshVBOForChunk(ChunkPos pos) {
-		chunksToRefresh.add(pos);
+	static void remove(ScanController.TrackedChunk chunk) {
+		if (chunk.outline != null) {
+			ARENA.release(chunk.outline.start, chunk.outline.lines);
+			OUTLINES.remove(chunk.outline);
+			chunk.outline = null;
+		}
 	}
 
-	private record VBOHolder(@Nullable GpuBuffer vertexBuffer, int indexCount, AABB bounds) implements Closeable {
+	static void clear() {
+		OUTLINES.clear();
+		ARENA.close();
+	}
 
-		@Override
-		public void close() {
-			if (vertexBuffer != null) {
-				vertexBuffer.close();
-			}
+	/// Lines currently in the vertex buffer, whether they're on screen or not
+	public static int lineCount() {
+		return ARENA.usedLines();
+	}
+
+	/// Where a chunk's lines are in the shared vertex buffer
+	static final class Outline {
+		private final int start;
+		private final int lines;
+		private final AABB bounds;
+
+		private Outline(int start, int lines, AABB bounds) {
+			this.start = start;
+			this.lines = lines;
+			this.bounds = bounds;
 		}
 	}
 }

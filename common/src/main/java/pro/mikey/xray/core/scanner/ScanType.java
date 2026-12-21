@@ -1,15 +1,14 @@
 package pro.mikey.xray.core.scanner;
 
 import com.google.gson.JsonObject;
-import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
-import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.block.Block;
+import org.jetbrains.annotations.Nullable;
 import pro.mikey.xray.XRay;
 
 import java.awt.*;
 import java.util.Set;
+import java.util.function.Consumer;
 
 public abstract class ScanType {
     public Type type;
@@ -64,7 +63,22 @@ public abstract class ScanType {
         return colorInt;
     }
 
-    public abstract boolean matches(Level level, BlockPos pos, BlockState state, FluidState fluidState);
+    public abstract void forEachBlock(Consumer<Block> consumer);
+
+    /// The id of what's being looked for
+    public abstract String description();
+
+    /// A block to show for this entry, or null if none of its blocks are installed
+    @Nullable
+    public Block displayBlock() {
+        Block[] first = new Block[1];
+        this.forEachBlock(block -> {
+            if (first[0] == null) {
+                first[0] = block;
+            }
+        });
+        return first[0];
+    }
 
     abstract void writeData(JsonObject obj);
 
@@ -225,7 +239,8 @@ public abstract class ScanType {
     }
 
     public enum Type {
-        BLOCK(XRay.id("block"));
+        BLOCK(XRay.id("block")),
+        BLOCK_TAG(XRay.id("block_tag"));
 
         private static final Set<Type> values = Set.of(values());
 

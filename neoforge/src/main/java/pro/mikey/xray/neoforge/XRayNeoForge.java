@@ -1,6 +1,5 @@
 package pro.mikey.xray.neoforge;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
@@ -8,6 +7,8 @@ import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.client.event.*;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.TagsUpdatedEvent;
+import net.neoforged.neoforge.event.level.ChunkEvent;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import pro.mikey.xray.ClientController;
@@ -31,8 +32,10 @@ public class XRayNeoForge {
 
 		eventBus.addListener(this::registerKeyBinding);
 		eventBus.addListener(this::registerPipeline);
-		NeoForge.EVENT_BUS.addListener(this::eventInput);
 		NeoForge.EVENT_BUS.addListener(this::tickEnd);
+		NeoForge.EVENT_BUS.addListener(this::onChunkLoad);
+		NeoForge.EVENT_BUS.addListener(this::onChunkUnload);
+		NeoForge.EVENT_BUS.addListener(this::onTagsUpdated);
 		eventBus.addListener(this::onClientSetup);
 
 		NeoForge.EVENT_BUS.addListener(this::onWorldRenderLast);
@@ -52,31 +55,31 @@ public class XRayNeoForge {
 	}
 
 	public void registerKeyBinding(RegisterKeyMappingsEvent event) {
-		event.register(XRay.TOGGLE_KEY);
-		event.register(XRay.OPEN_GUI_KEY);
+		XRay.KEYS.forEach(event::register);
 	}
 
 	public void registerPipeline(RegisterRenderPipelinesEvent event) {
 		event.registerPipeline(OutlineRender.NO_DEPTH_LINES_PIPELINE);
 	}
 
-	public void eventInput(InputEvent.Key event) {
-		Minecraft mc = Minecraft.getInstance();
-		if (mc.player == null || Minecraft.getInstance().screen != null || Minecraft.getInstance().level == null)
-			return;
+	public void tickEnd(ClientTickEvent.Post event) {
+		XRay.INSTANCE.handleKeys();
+		ScanController.INSTANCE.requestBlockFinder(false);
+	}
 
-		if (XRay.TOGGLE_KEY.consumeClick()) {
-			XRay.INSTANCE.onToggleKeyPressed();
-		}
-
-		if (XRay.OPEN_GUI_KEY.consumeClick()) {
-			XRay.INSTANCE.onOpenGuiKeyPressed();
+	private void onChunkLoad(ChunkEvent.Load event) {
+		if (event.getLevel().isClientSide()) {
+			ScanController.INSTANCE.onChunkLoaded(event.getChunk().getPos().x(), event.getChunk().getPos().z());
 		}
 	}
 
-	public void tickEnd(ClientTickEvent.Post event) {
-		if (Minecraft.getInstance().player != null && Minecraft.getInstance().level != null) {
-			ScanController.INSTANCE.requestBlockFinder(false);
+	private void onChunkUnload(ChunkEvent.Unload event) {
+		if (event.getLevel().isClientSide()) {
+			ScanController.INSTANCE.onChunkUnloaded(event.getChunk().getPos().x(), event.getChunk().getPos().z());
 		}
+	}
+
+	private void onTagsUpdated(TagsUpdatedEvent event) {
+		ScanController.INSTANCE.onTagsUpdated();
 	}
 }

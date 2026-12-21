@@ -27,3 +27,10 @@ displayTest="IGNORE_ALL_VERSION"
 
 [[mixins]]
 config = 'xray.mixins.json'
+
+[[dependencies.xray]]
+    modId="lootr"
+    type="optional"
+    versionRange="[1.23,)"
+    ordering="AFTER"
+    side="CLIENT"

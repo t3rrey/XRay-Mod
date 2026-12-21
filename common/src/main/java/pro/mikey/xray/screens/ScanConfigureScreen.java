@@ -14,10 +14,12 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import org.jetbrains.annotations.Nullable;
 import pro.mikey.xray.XRay;
 import pro.mikey.xray.core.ScanController;
 import pro.mikey.xray.core.scanner.BlockScanType;
+import pro.mikey.xray.core.scanner.BlockTagScanType;
 import pro.mikey.xray.core.scanner.ScanStore;
 import pro.mikey.xray.core.scanner.ScanType;
 import pro.mikey.xray.screens.helpers.GuiBase;
@@ -57,12 +59,10 @@ public class ScanConfigureScreen extends GuiBase {
         super(false);
         this.previousScreenCallback = previousScreenCallback;
 
-        if (!(editingType instanceof BlockScanType blockScanType)) {
-            throw new IllegalArgumentException("Editing type must be an instance of BlockScanType");
-        }
-
-        this.editingType = blockScanType;
-        this.selectBlock = blockScanType.block;
+        this.editingType = editingType;
+        Block block = editingType.displayBlock();
+        // A tag can be empty if the mod its blocks came from was removed
+        this.selectBlock = block == null ? Blocks.AIR : block;
 
         this.icon = new ItemStack(selectBlock, 1);
     }
@@ -184,7 +184,7 @@ public class ScanConfigureScreen extends GuiBase {
 
     @Override
     public void renderExtra(GuiGraphicsExtractor graphics, int x, int y, float partialTicks) {
-        graphics.text(font, selectBlock.getName().getString(), getWidth() / 2 - 100, getHeight() / 2 - 90, 0xffffffff);
+        graphics.text(font, editingType instanceof BlockTagScanType ? editingType.description() : selectBlock.getName().getString(), getWidth() / 2 - 100, getHeight() / 2 - 90, 0xffffffff);
 
         // blit render the TRANSPARENT_BACKGROUND texture, a 16x16 checkerboard pattern that should tile to fit the fill area
         graphics.blit(RenderPipelines.GUI_TEXTURED, TRANSPARENT_BACKGROUND, this.getWidth() / 2 - 100, this.getHeight() / 2 - 45, 0, 0, 202, 24, 16, 16, 0x80FFFFFF);
@@ -209,7 +209,7 @@ public class ScanConfigureScreen extends GuiBase {
 
         if (!oreName.isFocused() && oreNameCleared && Objects.equals(oreName.getValue(), "")) {
             oreNameCleared = false;
-            oreName.setValue(this.selectBlock.getName().getString());
+            oreName.setValue(this.editingType instanceof BlockTagScanType ? this.editingType.name : this.selectBlock.getName().getString());
         }
 
         return super.mouseClicked(mouseButtonEvent, bl);

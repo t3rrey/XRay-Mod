@@ -20,6 +20,13 @@
   "xray.single.toggle_all": "Toggle all",
 
   "xray.overlay": "XRay Active",
+  "xray.overlay.loot": "Loot: %s (%s unlooted, %s looted)",
+
+  "xray.loot.filter.all": "All",
+  "xray.loot.filter.unlooted": "Unlooted",
+  "xray.loot.filter.looted": "Looted",
+  "xray.loot.status": "Loot: %s",
+  "xray.loot.unsupported": "Showing loot needs Lootr to be installed",
 
   "xray.color.red": "Red: %s",
   "xray.color.green": "Green: %s",
@@ -30,6 +37,8 @@
   "xray.input.add": "Add Block",
   "xray.input.distance": "Distance: %s",
   "xray.input.show-lava": "Show Lava: %s",
+  "xray.input.show-loot": "Show Loot: %s",
+  "xray.input.loot-filter": "Loot: %s",
   "xray.input.toggle_oredict": "Use Dictionary",
 
   "xray.title.config": "Configure Block",
@@ -57,6 +66,8 @@
 
   "xray.tooltips.add_block": "Pick a block to add to the XRay list.\nThe block in your hand and the block you're\nlooking at are shown at the top.",
   "xray.tooltips.show_lava": "Displays lava in RED like a normal block.\nWatch out! It's hot.",
+  "xray.tooltips.show_loot": "Shows every loot container in range.\nOnes you haven't opened and ones you\nhave are in different colors.",
+  "xray.tooltips.loot_filter": "Choose between all loot, only what you\nhaven't opened yet, or only what you have.",
   "xray.tooltips.distance": "Warning: Larger radius will lag for a second whilst updating.",
   "xray.tooltips.reset_defaults": "Reset the XRay list back to the default ores.",
   "xray.tooltips.clear_all": "Delete all blocks from the XRay list.",
@@ -67,6 +78,8 @@
 
   "xray.config.toggle": "Toggle XRay",
   "xray.config.open": "Open XRay Menu",
+  "xray.config.toggle_loot": "Toggle Loot",
+  "xray.config.loot_filter": "Change Loot Filter",
 
   "xray.confirm.reset_defaults.title": "Reset to defaults?",
   "xray.confirm.reset_defaults.body": "This will replace your XRay list with the default ores. Any blocks you've added or edited will be lost.",

@@ -1,73 +1,99 @@
 package pro.mikey.xray.core;
 
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
-import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
+import org.jetbrains.annotations.Nullable;
+import org.lwjgl.system.MemoryUtil;
+import pro.mikey.xray.core.mesh.LineBuffer;
+import pro.mikey.xray.core.mesh.SectionOutliner;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.nio.ByteBuffer;
 
-public class ChunkScanTask implements Runnable {
-    private final Level level;
-    private final ChunkPos chunkPos;
-    private final int generation;
+/// Scans one chunk and builds its outlines, leaving nothing for the render thread to do but upload them
+final class ChunkScanTask implements Runnable {
+    private static final float LINE_WIDTH = 1F;
+    private static final ThreadLocal<Workspace> WORKSPACE = ThreadLocal.withInitial(Workspace::new);
 
-    public ChunkScanTask(Level level, ChunkPos pos, int generation) {
-        this.level = level;
-        this.chunkPos = pos;
-        this.generation = generation;
+    private final ScanSession session;
+    private final LevelChunk chunk;
+    private final int version;
+
+    ChunkScanTask(ScanSession session, LevelChunk chunk, int version) {
+        this.session = session;
+        this.chunk = chunk;
+        this.version = version;
     }
 
     @Override
     public void run() {
         ScanController controller = ScanController.INSTANCE;
+        int chunkX = this.chunk.getPos().x();
+        int chunkZ = this.chunk.getPos().z();
 
-        ChunkAccess chunk = this.level.getChunkSource().getChunk(this.chunkPos.x(), this.chunkPos.z(), ChunkStatus.FULL, false);
-        if (chunk == null) {
-            // Unloaded since it was queued, it'll be queued again once it's back
-            controller.abandonScan(this.chunkPos, this.generation);
-            return;
+        try {
+            // Don't let stale work hold up the chunks that matter
+            controller.finished(controller.isWanted(this.session, chunkX, chunkZ) ? this.scan(chunkX, chunkZ) : this.result(chunkX, chunkZ, false, null, 0, 0));
+        } catch (RuntimeException e) {
+            // The game changed the chunk in a way that couldn't be read half way through. Reported as not scanned so it's tried again.
+            controller.finished(this.result(chunkX, chunkZ, false, null, 0, 0));
         }
+    }
 
-        final Map<Long, OutlineRenderTarget> found = new HashMap<>();
-        final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        final int startX = this.chunkPos.getMinBlockX();
-        final int startZ = this.chunkPos.getMinBlockZ();
+    private Result scan(int chunkX, int chunkZ) {
+        Workspace workspace = WORKSPACE.get();
+        LineBuffer lines = workspace.lines;
+        SectionOutliner outliner = workspace.outliner;
+        lines.reset();
+        workspace.minY = Integer.MAX_VALUE;
+        workspace.maxY = Integer.MIN_VALUE;
 
-        LevelChunkSection[] sections = chunk.getSections();
+        int originX = SectionPos.sectionToBlockCoord(chunkX - this.session.originX());
+        int originZ = SectionPos.sectionToBlockCoord(chunkZ - this.session.originZ());
+
+        LevelChunkSection[] sections = this.chunk.getSections();
         for (int i = 0; i < sections.length; i++) {
-            // Stop early if the camera has moved away or a rescan started, so stale work doesn't hold up the chunks that matter
-            if (!controller.isScanWanted(this.chunkPos, this.generation)) {
-                controller.abandonScan(this.chunkPos, this.generation);
-                return;
-            }
-
             LevelChunkSection section = sections[i];
             if (section.hasOnlyAir()) {
                 continue;
             }
 
-            int sectionMinY = SectionPos.sectionToBlockCoord(chunk.getSectionYFromSectionIndex(i));
-            for (int y = 0; y < 16; y++) {
-                for (int z = 0; z < 16; z++) {
-                    for (int x = 0; x < 16; x++) {
-                        BlockState state = section.getBlockState(x, y, z);
-                        pos.set(startX + x, sectionMinY + y, startZ + z);
-
-                        Integer color = ScanController.outlineColor(this.level, pos, state);
-                        if (color != null) {
-                            found.put(pos.asLong(), new OutlineRenderTarget(pos.getX(), pos.getY(), pos.getZ(), color));
-                        }
-                    }
-                }
+            workspace.scanner.scan(section, this.session.table(), outliner);
+            if (!outliner.isEmpty()) {
+                outliner.flush(originX, SectionPos.sectionToBlockCoord(this.chunk.getSectionYFromSectionIndex(i)), originZ, workspace);
             }
         }
 
-        controller.completeScan(this.chunkPos, this.generation, found);
+        return this.result(chunkX, chunkZ, true, lines.lines() == 0 ? null : lines.copy(), workspace.minY, workspace.maxY);
+    }
+
+    private Result result(int chunkX, int chunkZ, boolean scanned, @Nullable ByteBuffer mesh, int minY, int maxY) {
+        return new Result(this.session, chunkX, chunkZ, this.version, scanned, mesh, minY, maxY);
+    }
+
+    /// @param scanned false when the scan was skipped or failed, and has to be queued again if the chunk still matters
+    /// @param mesh    off-heap, whoever takes the result has to free it
+    record Result(ScanSession session, int chunkX, int chunkZ, int version, boolean scanned, @Nullable ByteBuffer mesh, int minY, int maxY) {
+        void free() {
+            if (this.mesh != null) {
+                MemoryUtil.memFree(this.mesh);
+            }
+        }
+    }
+
+    /// Reused between scans so scanning a chunk allocates next to nothing
+    private static final class Workspace implements SectionOutliner.LineSink {
+        private final SectionScanner scanner = new SectionScanner();
+        private final SectionOutliner outliner = new SectionOutliner();
+        private final LineBuffer lines = new LineBuffer(4096);
+        private int minY;
+        private int maxY;
+
+        @Override
+        public void line(int x, int y, int z, int axis, int length, int color) {
+            this.lines.axisLine(x, y, z, axis, length, color, LINE_WIDTH);
+            this.minY = Math.min(this.minY, y);
+            this.maxY = Math.max(this.maxY, axis == 1 ? y + length : y);
+        }
     }
 }

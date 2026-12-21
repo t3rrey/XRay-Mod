@@ -1,70 +1,89 @@
 package pro.mikey.xray.core;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.material.FluidState;
-import net.minecraft.world.level.material.Fluids;
-import org.jetbrains.annotations.NotNull;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import org.jetbrains.annotations.Nullable;
 import pro.mikey.xray.XRay;
+import pro.mikey.xray.core.loot.LootTracker;
 import pro.mikey.xray.core.scanner.ScanStore;
-import pro.mikey.xray.core.scanner.ScanType;
 
-import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ThreadFactory;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
+/// Decides which chunks need scanning. Everything in here belongs to the client thread, apart from the methods marked
+/// as being for the scanner threads. They only get a chunk to read and hand back a finished mesh.
 public enum ScanController {
     INSTANCE;
 
-    // Ensure this thread is shutdown when the game exists.
-    private final ExecutorService SCANNER = Executors.newFixedThreadPool(4, new ThreadFactory() {
-        @Override
-        public Thread newThread(@NotNull Runnable r) {
-            Thread thread = new Thread(r, "XRay-Scanner");
-            thread.setDaemon(true); // Daemon threads do not prevent the JVM from exiting
-            return thread;
-        }
-    });
+    // How far the camera can get from the origin, in chunks, before positions relative to it start to lose precision
+    private static final int MAX_ORIGIN_DISTANCE = 128;
+
+    // Finished chunks can land in bursts, so spread the uploads over a few frames
+    private static final int UPLOAD_BYTES_PER_FRAME = 4 * 1024 * 1024;
 
     private final int maxStepsToScan = 5;
 
     // Block blackList
     // Todo: move this to a configurable thing
-    public static final Set<Block> blackList = new HashSet<>() {{
-        add(Blocks.AIR);
-        add(Blocks.BEDROCK);
-        add(Blocks.STONE);
-        add(Blocks.GRASS_BLOCK);
-        add(Blocks.DIRT);
-    }};
+    public static final Set<Block> blackList = Set.of(
+            Blocks.AIR,
+            Blocks.BEDROCK,
+            Blocks.STONE,
+            Blocks.GRASS_BLOCK,
+            Blocks.DIRT
+    );
 
-    // Provide a quick, thread-safe lookup for the outline color of blocks that are being scanned for.
-    public final Map<ChunkPos, Map<Long, OutlineRenderTarget>> syncRenderList = Collections.synchronizedMap(new HashMap<>()); // this is accessed by threads
-    @Nullable
-    private ChunkPos lastChunkPos = null;
-    @Nullable
-    private Level lastLevel = null;
+    private final ThreadPoolExecutor scanners = createScanners();
+    private final Queue<ChunkScanTask.Result> finished = new ConcurrentLinkedQueue<>();
 
-    // Chunks around the camera, nearest first, and the same as a set for quick lookups from the scanner threads
-    private volatile List<ChunkPos> chunksInRange = List.of();
-    private volatile Set<ChunkPos> chunksInRangeSet = Set.of();
-    private final Map<ChunkPos, Integer> pendingChunks = new ConcurrentHashMap<>();
-    private final AtomicInteger scanGeneration = new AtomicInteger(); // Holds the generation of the current scan, so scanner threads can tell if their work is still relevant
+    // Read by the scanner threads to drop work that's no longer needed
+    @Nullable
+    private volatile ScanSession session = null;
+    private volatile int centreX;
+    private volatile int centreZ;
+    private volatile int range;
+
+    private final Long2ObjectOpenHashMap<TrackedChunk> chunks = new Long2ObjectOpenHashMap<>();
+    // Chunks around the camera, nearest first
+    private List<ChunkPos> chunksInRange = List.of();
+    // Set when a chunk might need scanning, so ticks where nothing changed don't have to look
+    private boolean sweepNeeded = false;
+    private volatile boolean tableOutdated = false;
+    @Nullable
+    private ClientLevel lastLevel = null;
 
     public final ScanStore scanStore = new ScanStore();
+    public final LootTracker loot = new LootTracker();
     private boolean xrayActive = false;
+
+    private static ThreadPoolExecutor createScanners() {
+        int threads = Mth.clamp(Runtime.getRuntime().availableProcessors() / 4, 1, 4);
+        var executor = new ThreadPoolExecutor(threads, threads, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), runnable -> {
+            Thread thread = new Thread(runnable, "XRay-Scanner");
+            thread.setDaemon(true); // Daemon threads do not prevent the JVM from exiting
+            thread.setPriority(Thread.NORM_PRIORITY - 2); // Frames come first
+            return thread;
+        });
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
 
     public void init() {
         this.scanStore.load();
@@ -75,20 +94,17 @@ public enum ScanController {
     }
 
     public void toggleXRay() {
-        if (!xrayActive) {
-            syncRenderList.clear(); // first, clear the buffer
-            xrayActive = true; // then, enable drawing
-            requestBlockFinder(true); // finally, force a refresh
+        this.xrayActive = !this.xrayActive;
 
-            if (!XRay.config().showOverlay.get() && Minecraft.getInstance().player != null) {
-                Minecraft.getInstance().player.sendSystemMessage(Component.translatable("xray.toggle.activated"));
-            }
+        if (this.xrayActive) {
+            this.scanStore.createDefaultsIfMissing();
+            this.requestBlockFinder(true);
         } else {
-            if (!XRay.config().showOverlay.get() && Minecraft.getInstance().player != null) {
-                Minecraft.getInstance().player.sendSystemMessage(Component.translatable("xray.toggle.deactivated"));
-            }
+            this.reset();
+        }
 
-            xrayActive = false;
+        if (!XRay.config().showOverlay.get() && Minecraft.getInstance().player != null) {
+            Minecraft.getInstance().player.sendSystemMessage(Component.translatable(this.xrayActive ? "xray.toggle.activated" : "xray.toggle.deactivated"));
         }
     }
 
@@ -136,129 +152,230 @@ public enum ScanController {
         return minecraft.player.chunkPosition();
     }
 
-    public synchronized void requestBlockFinder(boolean force) {
-        var minecraft = Minecraft.getInstance();
-        var level = minecraft.level;
-        if (level == null || !isActive()) {
+    /// Queues whatever needs scanning. Called every tick, and with force when the settings might have changed.
+    public void requestBlockFinder(boolean force) {
+        Minecraft minecraft = Minecraft.getInstance();
+        ClientLevel level = minecraft.level;
+
+        // Don't hold on to a level that's been left
+        if (level != this.lastLevel) {
+            this.reset();
+            this.lastLevel = level;
+        }
+
+        if (!this.isActive()) {
             return;
-        }
-
-        // Reload everything when the level/dimension changes
-        if (level != lastLevel) {
-            lastLevel = level;
-            force = true;
-        }
-
-        // Cleanup for a fresh scan.
-        if (force) {
-            synchronized (syncRenderList) {
-                scanGeneration.incrementAndGet();
-                syncRenderList.clear();
-            }
-
-            pendingChunks.clear();
-            OutlineRender.clearVBOs();
         }
 
         ChunkPos centre = scanCentre(minecraft);
-        if (force || !centre.equals(lastChunkPos)) {
-            lastChunkPos = centre;
-
-            // Sorted lookup for chunks in the range, nearest first
-            List<ChunkPos> inRange = new ArrayList<>(ChunkPos.rangeClosed(centre, this.getHalfRange()).toList());
-            inRange.sort(Comparator.comparingInt(chunk -> chunk.distanceSquared(centre)));
-            chunksInRange = inRange;
-
-            List<ChunkPos> removedChunks;
-            synchronized (syncRenderList) {
-                chunksInRangeSet = new HashSet<>(inRange);
-                removedChunks = syncRenderList.keySet().stream().filter(chunk -> !chunksInRangeSet.contains(chunk)).toList();
-                removedChunks.forEach(syncRenderList::remove);
-            }
-
-            OutlineRender.clearVBOsFor(removedChunks);
+        ScanSession current = this.session;
+        if (current != null && centre.getChessboardDistance(current.originX(), current.originZ()) > MAX_ORIGIN_DISTANCE) {
+            this.reset();
+            current = null;
         }
 
-        if (this.scanStore.activeScanTargets().isEmpty() && !isLavaActive()) {
+        if (force || this.tableOutdated || current == null) {
+            this.tableOutdated = false;
+
+            // Chunks keep their current outlines until the new scan replaces them, so nothing flickers
+            BlockColorTable table = BlockColorTable.build(this.scanStore.activeScanTargets(), this.isLavaActive());
+            this.session = new ScanSession(table, current == null ? centre.x() : current.originX(), current == null ? centre.z() : current.originZ());
+            this.chunks.values().forEach(TrackedChunk::invalidate);
+            this.sweepNeeded = true;
+        }
+
+        int range = this.getHalfRange();
+        if (this.chunksInRange.isEmpty() || centre.x() != this.centreX || centre.z() != this.centreZ || range != this.range) {
+            this.centreX = centre.x();
+            this.centreZ = centre.z();
+            this.range = range;
+            this.chunksInRange = ChunkPos.rangeClosed(centre, range)
+                    .sorted(Comparator.comparingInt(chunk -> chunk.distanceSquared(centre)))
+                    .toList();
+
+            this.chunks.values().removeIf(chunk -> {
+                if (this.isInRange(chunk.x, chunk.z)) {
+                    return false;
+                }
+
+                OutlineRender.remove(chunk);
+                return true;
+            });
+            this.sweepNeeded = true;
+        }
+
+        if (this.sweepNeeded) {
+            this.sweepNeeded = false;
+            this.queueOutdated(level);
+        }
+
+        this.loot.tick(level, minecraft.player, this.chunksInRange, force);
+    }
+
+    private void queueOutdated(ClientLevel level) {
+        ScanSession session = this.session;
+        if (session.table().isEmpty()) {
+            this.chunks.values().forEach(OutlineRender::remove);
+            this.chunks.clear();
             return;
         }
 
-        int generation = scanGeneration.get();
-        for (ChunkPos chunk : chunksInRange) {
-            if (syncRenderList.containsKey(chunk) || !level.hasChunk(chunk.x(), chunk.z()) || pendingChunks.putIfAbsent(chunk, generation) != null) {
+        for (ChunkPos pos : this.chunksInRange) {
+            long key = pos.pack();
+            TrackedChunk tracked = this.chunks.get(key);
+            if (tracked != null && tracked.isUpToDate()) {
                 continue;
             }
 
-            SCANNER.submit(new ChunkScanTask(level, chunk, generation));
+            LevelChunk chunk = level.getChunkSource().getChunk(pos.x(), pos.z(), ChunkStatus.FULL, false);
+            if (chunk == null) {
+                // Loading it asks for another sweep
+                continue;
+            }
+
+            if (tracked == null) {
+                tracked = new TrackedChunk(pos.x(), pos.z());
+                this.chunks.put(key, tracked);
+            }
+
+            tracked.queuedVersion = tracked.version;
+            this.scanners.execute(new ChunkScanTask(session, chunk, tracked.version));
         }
     }
 
-    /// False once a forced rescan has started since the scan was queued, or the camera has moved too far away
-    boolean isScanWanted(ChunkPos chunk, int generation) {
-        return generation == scanGeneration.get() && chunksInRangeSet.contains(chunk);
-    }
+    /// Uploads finished scans, called at the start of every frame
+    void processFinished() {
+        int uploaded = 0;
+        ChunkScanTask.Result result;
+        while (uploaded < UPLOAD_BYTES_PER_FRAME && (result = this.finished.poll()) != null) {
+            try {
+                TrackedChunk tracked = this.chunks.get(ChunkPos.pack(result.chunkX(), result.chunkZ()));
+                if (tracked == null || result.session() != this.session) {
+                    continue;
+                }
 
-    /// Called from the scanner threads once a chunk is done
-    void completeScan(ChunkPos chunk, int generation, Map<Long, OutlineRenderTarget> found) {
-        synchronized (syncRenderList) {
-            if (isScanWanted(chunk, generation)) {
-                syncRenderList.put(chunk, found);
-                OutlineRender.refreshVBOForChunk(chunk);
+                if (!result.scanned()) {
+                    if (tracked.queuedVersion == result.version()) {
+                        tracked.invalidate();
+                        this.sweepNeeded = true;
+                    }
+                    continue;
+                }
+
+                // Two scans of the same chunk can finish in either order
+                if (result.version() < tracked.shownVersion) {
+                    continue;
+                }
+
+                tracked.shownVersion = result.version();
+                OutlineRender.replace(tracked, result);
+                uploaded += result.mesh() == null ? 0 : result.mesh().remaining();
+            } finally {
+                result.free();
             }
         }
-
-        pendingChunks.remove(chunk, generation);
     }
 
-    /// Called from the scanner threads when a scan stops early, so the chunk can be queued again if it's still needed
-    void abandonScan(ChunkPos chunk, int generation) {
-        pendingChunks.remove(chunk, generation);
+    private void reset() {
+        this.session = null;
+        this.chunks.clear();
+        this.chunksInRange = List.of();
+        this.scanners.getQueue().clear();
+        for (ChunkScanTask.Result result; (result = this.finished.poll()) != null; ) {
+            result.free();
+        }
+
+        this.loot.clear();
+        OutlineRender.clear();
     }
 
-    /// The outline color for a block, or null if it isn't something we're looking for. Shared by the scanner and
-    /// block updates so both agree on what gets outlined.
+    private boolean isInRange(int chunkX, int chunkZ) {
+        return Math.max(Math.abs(chunkX - this.centreX), Math.abs(chunkZ - this.centreZ)) <= this.range;
+    }
+
+    /// For the scanner threads. False once the settings have changed since the scan was queued, or the camera has moved too far away.
+    boolean isWanted(ScanSession session, int chunkX, int chunkZ) {
+        return session == this.session && this.isInRange(chunkX, chunkZ);
+    }
+
+    /// For the scanner threads
+    void finished(ChunkScanTask.Result result) {
+        this.finished.add(result);
+    }
+
     @Nullable
-    static Integer outlineColor(Level level, BlockPos pos, BlockState state) {
-        FluidState fluidState = state.getFluidState();
-        if (INSTANCE.isLavaActive() && (fluidState.getType() == Fluids.LAVA || fluidState.getType() == Fluids.FLOWING_LAVA)) {
-            return 0xFFFF0000;
-        }
-
-        if (blackList.contains(state.getBlock())) {
-            return null;
-        }
-
-        for (ScanType target : INSTANCE.scanStore.activeScanTargets()) {
-            if (target.matches(level, pos, state, fluidState)) {
-                return target.colorInt();
-            }
-        }
-
-        return null;
+    ScanSession session() {
+        return this.session;
     }
 
-    public static void onBlockChange(Level level, BlockPos pos, BlockState state) {
-        if (!ScanController.INSTANCE.isActive()) {
+    /// True when every loaded chunk in range has been scanned and is on screen
+    public boolean isSettled() {
+        return this.isActive() && !this.sweepNeeded && this.finished.isEmpty()
+                && this.scanners.getActiveCount() == 0 && this.scanners.getQueue().isEmpty();
+    }
+
+    /// The blocks in a tag can change when joining a world or reloading datapacks. Can be called from any thread.
+    public void onTagsUpdated() {
+        this.tableOutdated = true;
+    }
+
+    public void onChunkLoaded(int chunkX, int chunkZ) {
+        if (this.session == null || !this.isInRange(chunkX, chunkZ)) {
             return;
         }
 
-        var chunkPos = ChunkPos.containing(pos);
-        Map<Long, OutlineRenderTarget> outlines = ScanController.INSTANCE.syncRenderList.get(chunkPos);
-        if (outlines == null) {
-            // It's not being rendered, so we don't care
+        TrackedChunk tracked = this.chunks.get(ChunkPos.pack(chunkX, chunkZ));
+        if (tracked != null) {
+            tracked.invalidate();
+        }
+
+        this.sweepNeeded = true;
+    }
+
+    public void onChunkUnloaded(int chunkX, int chunkZ) {
+        TrackedChunk tracked = this.chunks.remove(ChunkPos.pack(chunkX, chunkZ));
+        if (tracked != null) {
+            OutlineRender.remove(tracked);
+        }
+    }
+
+    public void onBlockChanged(BlockPos pos, BlockState oldState, BlockState newState) {
+        ScanSession session = this.session;
+        if (session == null || session.table().color(oldState) == session.table().color(newState)) {
             return;
         }
 
-        long key = pos.asLong();
-        Integer color = outlineColor(level, pos, state);
-        OutlineRenderTarget previous = color == null
-                ? outlines.remove(key)
-                : outlines.put(key, new OutlineRenderTarget(pos.getX(), pos.getY(), pos.getZ(), color));
+        TrackedChunk tracked = this.chunks.get(ChunkPos.pack(pos));
+        if (tracked != null) {
+            tracked.invalidate();
+            this.sweepNeeded = true;
+        }
+    }
 
-        // Only rebuild the chunk's outlines if this block's outline actually appeared, went or changed color
-        boolean changed = color == null ? previous != null : previous == null || previous.color() != color;
-        if (changed) {
-            OutlineRender.refreshVBOForChunk(chunkPos);
+    /// A chunk in range and what's drawn for it
+    static final class TrackedChunk {
+        final int x;
+        final int z;
+
+        // Goes up when the chunk changes. A scan of an older version still gets shown, but doesn't count as up to date.
+        private int version = 0;
+        private int queuedVersion = -1;
+        private int shownVersion = -1;
+
+        @Nullable
+        OutlineRender.Outline outline = null;
+
+        TrackedChunk(int x, int z) {
+            this.x = x;
+            this.z = z;
+        }
+
+        void invalidate() {
+            this.version++;
+        }
+
+        boolean isUpToDate() {
+            return this.queuedVersion == this.version;
         }
     }
 }

@@ -7,6 +7,8 @@ NeoForge & Fabric based XRay mod designed to aid players who don't like the ore 
 - [![NeoForge Downloads](http://cf.way2muchnoise.eu/256256.svg)](https://www.curseforge.com/minecraft/mc-mods/advanced-xray) for NeoForge
 - [![Fabric Downloads](http://cf.way2muchnoise.eu/444663.svg)](https://www.curseforge.com/minecraft/mc-mods/advanced-xray-fabric-edition) for Fabric
 
+> This fork targets **All the Mods 11 1.0.0** (Minecraft 26.1.2, NeoForge 26.1.2.130). See the [changelog](CHANGELOG.md) for what's different.
+
 ## Feature
 
 - Built for NeoForge & Fabric
@@ -17,6 +19,7 @@ NeoForge & Fabric based XRay mod designed to aid players who don't like the ore 
 - Add Blocks you're looking at! 
 - Searchable list of blocks you've added
 - Json store for the blocks you've added. Easy to edit and share!
+- Shows loot containers, filtered by whether you've looted them (with [Lootr](https://www.curseforge.com/minecraft/mc-mods/lootr))
 
 ## How to use
 
@@ -26,6 +29,8 @@ NeoForge & Fabric based XRay mod designed to aid players who don't like the ore 
 
 - Press `Backslash` to toggle XRay `ON/OFF`
 - Press `G` to open the `selection & settings` Gui 
+- Press `;` to toggle loot `ON/OFF`
+- Press `'` to switch between all, unlooted and looted
 
 **Adding Blocks**
 

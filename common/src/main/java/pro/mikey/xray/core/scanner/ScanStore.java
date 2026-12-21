@@ -5,7 +5,6 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.serialization.JsonOps;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
@@ -13,7 +12,6 @@ import net.minecraft.world.level.block.Blocks;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pro.mikey.xray.XRay;
-import pro.mikey.xray.utils.LazyValue;
 
 import java.nio.file.Files;
 import java.util.*;
@@ -25,54 +23,29 @@ public class ScanStore {
     private static final Logger LOGGER = LoggerFactory.getLogger(ScanStore.class);
     private static final String STORE_FILE = "scan-store.json";
 
-    private static final LazyValue<Map<Identifier, String>> BLOCK_TO_COLOR_DEFAULTS = LazyValue.of(() -> {
-        Map<Identifier, String> defaults = new HashMap<>();
-        defaults.put(fromBlock(Blocks.DIAMOND_ORE), "rgb(0, 255, 0)"); // Green
-        defaults.put(fromBlock(Blocks.DEEPSLATE_DIAMOND_ORE), "rgb(0, 255, 0)"); // Green (Deepslate Diamond)
-        defaults.put(fromBlock(Blocks.GOLD_ORE), "rgb(255, 215, 0)"); // Gold
-        defaults.put(fromBlock(Blocks.DEEPSLATE_GOLD_ORE), "rgb(255, 215, 0)"); // Gold (Deepslate Gold)
-        defaults.put(fromBlock(Blocks.IRON_ORE), "rgb(192, 192, 192)"); // Silver
-        defaults.put(fromBlock(Blocks.DEEPSLATE_IRON_ORE), "rgb(192, 192, 192)"); // Silver (Deepslate Iron)
-        defaults.put(fromBlock(Blocks.COAL_ORE), "rgb(0, 0, 0)"); // Black
-        defaults.put(fromBlock(Blocks.DEEPSLATE_COAL_ORE), "rgb(0, 0, 0)"); // Black (Deepslate Coal)
-        defaults.put(fromBlock(Blocks.REDSTONE_ORE), "rgb(255, 0, 0)"); // Red
-        defaults.put(fromBlock(Blocks.DEEPSLATE_REDSTONE_ORE), "rgb(255, 0, 0)"); // Red (Deepslate Redstone)
-        defaults.put(fromBlock(Blocks.LAPIS_ORE), "rgb(0, 0, 255)"); // Blue
-        defaults.put(fromBlock(Blocks.DEEPSLATE_LAPIS_ORE), "rgb(0, 0, 255)"); // Blue (Deepslate Lapis)
-        defaults.put(fromBlock(Blocks.EMERALD_ORE), "rgb(0, 128, 0)"); // Emerald Green
-        defaults.put(fromBlock(Blocks.DEEPSLATE_EMERALD_ORE), "rgb(0, 128, 0)"); // Emerald Green (Deepslate Emerald)
-        defaults.put(fromBlock(Blocks.NETHER_GOLD_ORE), "rgb(255, 215, 0)"); // Nether Gold (Gold)
-        defaults.put(fromBlock(Blocks.NETHER_QUARTZ_ORE), "rgb(255, 255, 255)"); // Quartz (White)
-        defaults.put(fromBlock(Blocks.ANCIENT_DEBRIS), "rgb(128, 64, 0)"); // Ancient Debris (Brown)
-        return defaults;
-    });
-
     private static final Map<ScanType.Type, BiFunction<ScanType.Type, JsonObject, ScanType>> SCAN_TYPE_CREATORS = Map.of(
-        ScanType.Type.BLOCK, BlockScanType::new
+        ScanType.Type.BLOCK, BlockScanType::new,
+        ScanType.Type.BLOCK_TAG, BlockTagScanType::new
     );
 
     private final List<Category> categories = new ArrayList<>();
 
-    // In memory holder of only the enabled scan targets
-    private final Set<ScanType> activeScanTargets = new HashSet<>();
+    // In memory holder of only the enabled scan targets, in the order they're listed
+    private List<ScanType> activeScanTargets = List.of();
 
     public ScanStore() {}
 
     public void createDefaultCategories() {
-        List<ScanType> entries = new ArrayList<>();
-        var oresTag = XRay.XPLAT.oreTag();
-
-        var blockColorDefaults = BLOCK_TO_COLOR_DEFAULTS.get();
-
-        BuiltInRegistries.BLOCK
-                .stream()
-                .filter(e -> e.defaultBlockState().is(oresTag))
-                .map(e -> new BlockScanType(e, e.getName().getString(), blockColorDefaults.getOrDefault(e.builtInRegistryHolder().key().identifier(), ScanType.randomRgbColor()), 0))
-                .forEach(entries::add);
-
-        this.categories.add(createDefaultCategory(entries));
+        this.categories.add(createDefaultCategory(OreDefaults.create()));
 
         this.save();
+    }
+
+    /// Needs to be in a world, as that's when the game knows which blocks are ores
+    public void createDefaultsIfMissing() {
+        if (this.categories.isEmpty()) {
+            this.createDefaultCategories();
+        }
     }
 
     private static Category createDefaultCategory(List<ScanType> entries) {
@@ -106,9 +79,7 @@ public class ScanStore {
         Set<Block> blocks = new HashSet<>();
         for (Category category : this.categories) {
             for (ScanType entry : category.entries) {
-                if (entry instanceof BlockScanType blockScanType && blockScanType.block != null) {
-                    blocks.add(blockScanType.block);
-                }
+                entry.forEachBlock(blocks::add);
             }
         }
 
@@ -170,6 +141,11 @@ public class ScanStore {
                 Files.createDirectories(parentDir);
             }
 
+            if (Files.notExists(configPath)) {
+                // First launch, the defaults are created once they're needed
+                return;
+            }
+
             String jsonContent = Files.readString(configPath);
             categories = GSON.fromJson(jsonContent, JsonArray.class);
         } catch (Exception e) {
@@ -202,23 +178,18 @@ public class ScanStore {
     }
 
     public void updateActiveTargets() {
-        this.activeScanTargets.clear();
-        for (Category category : this.categories) {
-            for (ScanType scanType : category.entries) {
-                if (!scanType.enabled) {
-                    continue; // Skip disabled scan types
-                }
-
-                this.activeScanTargets.add(scanType);
-            }
-        }
+        this.activeScanTargets = this.categories.stream()
+                .flatMap(category -> category.entries.stream())
+                .filter(ScanType::enabled)
+                .sorted(Comparator.comparingInt(ScanType::order))
+                .toList();
     }
 
     public List<Category> categories() {
         return Collections.unmodifiableList(categories);
     }
 
-    public Set<ScanType> activeScanTargets() {
+    public List<ScanType> activeScanTargets() {
         return activeScanTargets;
     }
 
@@ -292,13 +263,5 @@ public class ScanStore {
                 entries
             );
         }
-    }
-
-    private static Identifier fromBlock(Block block) {
-        if (block == null) {
-            return null;
-        }
-
-        return BuiltInRegistries.BLOCK.getKey(block);
     }
 }

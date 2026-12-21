@@ -3,6 +3,8 @@ package pro.mikey.xray;
 import com.google.gson.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pro.mikey.xray.core.loot.LootFilter;
+import pro.mikey.xray.core.scanner.ScanType;
 
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -25,6 +27,9 @@ public enum Configuration {
 
     private final static String CONFIG_FILE_NAME = "xray-client.json";
 
+    private final static String DEFAULT_UNLOOTED_COLOR = "#FFC400";
+    private final static String DEFAULT_LOOTED_COLOR = "#7D8794";
+
     private final List<ConfigValue<?>> values = new ArrayList<>();
 
     public final ConfigValue<Boolean> showOverlay = bool("showOverlay", () -> true)
@@ -40,7 +45,42 @@ public enum Configuration {
             .comment("When true, lava will automatically be added to the scan list when XRay is enabled.")
                     .build();
 
+    public final ConfigValue<Boolean> lootActive = bool("lootActive", () -> false)
+            .comment("When true, loot containers will be shown when XRay is enabled. Needs Lootr.")
+                    .build();
+
+    public final ConfigValue<LootFilter> lootFilter = new ValueBuilder<>("lootFilter", () -> LootFilter.ALL,
+            element -> LootFilter.fromId(element.getAsString()), filter -> new JsonPrimitive(filter.id()))
+            .comment("Which loot containers to show: all, unlooted or looted")
+                    .build();
+
+    private final ConfigValue<String> lootUnlootedColor = string("lootUnlootedColor", () -> DEFAULT_UNLOOTED_COLOR)
+            .comment("Outline color of the loot containers you haven't opened yet")
+                    .build();
+
+    private final ConfigValue<String> lootLootedColor = string("lootLootedColor", () -> DEFAULT_LOOTED_COLOR)
+            .comment("Outline color of the loot containers you've already opened")
+                    .build();
+
     Configuration() {}
+
+    public int lootUnlootedColor() {
+        return color(lootUnlootedColor, DEFAULT_UNLOOTED_COLOR);
+    }
+
+    public int lootLootedColor() {
+        return color(lootLootedColor, DEFAULT_LOOTED_COLOR);
+    }
+
+    private static int color(ConfigValue<String> value, String fallback) {
+        try {
+            return ScanType.parseColor(value.get());
+        } catch (IllegalArgumentException e) {
+            LOGGER.warn("Invalid color for {}: {}", value.name, value.get());
+            value.value = fallback; // Only warn about it once
+            return ScanType.parseColor(fallback);
+        }
+    }
 
     public void load() {
         JsonObject rootData;
@@ -93,6 +133,10 @@ public enum Configuration {
 
     private ValueBuilder<Boolean> bool(String name, Supplier<Boolean> defaultValue) {
         return new ValueBuilder<>(name, defaultValue, JsonElement::getAsBoolean, JsonPrimitive::new);
+    }
+
+    private ValueBuilder<String> string(String name, Supplier<String> defaultValue) {
+        return new ValueBuilder<>(name, defaultValue, JsonElement::getAsString, JsonPrimitive::new);
     }
 
     private ValueBuilder<Integer> integer(String name, Supplier<Integer> defaultValue) {

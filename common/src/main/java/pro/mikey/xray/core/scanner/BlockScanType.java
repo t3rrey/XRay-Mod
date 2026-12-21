@@ -1,13 +1,11 @@
 package pro.mikey.xray.core.scanner;
 
 import com.google.gson.JsonObject;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.material.FluidState;
+
+import java.util.function.Consumer;
 
 public class BlockScanType extends ScanType {
     public String blockName;
@@ -29,12 +27,15 @@ public class BlockScanType extends ScanType {
     }
 
     @Override
-    public boolean matches(Level level, BlockPos pos, BlockState state, FluidState fluidState) {
-        if (this.block == null) {
-            return false;
+    public void forEachBlock(Consumer<Block> consumer) {
+        if (this.block != null) {
+            consumer.accept(this.block);
         }
+    }
 
-        return state.is(this.block);
+    @Override
+    public String description() {
+        return this.blockName;
     }
 
     @Override

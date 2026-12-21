@@ -23,7 +23,8 @@ import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.ItemStack;
-import pro.mikey.xray.core.scanner.BlockScanType;
+import net.minecraft.world.level.block.Block;
+import pro.mikey.xray.core.loot.LootTracker;
 import pro.mikey.xray.core.scanner.ScanStore;
 import pro.mikey.xray.core.scanner.ScanType;
 import pro.mikey.xray.screens.helpers.GuiBase;
@@ -50,10 +51,7 @@ public class ScanManageScreen extends GuiBase {
         super(true);
 
         ScanStore scanStore = ScanController.INSTANCE.scanStore;
-        if (scanStore.categories().isEmpty()) {
-            // If there are no categories, we need to create the default ones
-            scanStore.createDefaultCategories();
-        }
+        scanStore.createDefaultsIfMissing();
     }
 
     @Override
@@ -88,7 +86,7 @@ public class ScanManageScreen extends GuiBase {
         icons.addChild(iconButton("clear", "xray.single.clear_all", "xray.tooltips.clear_all", btn -> this.confirmClearAll()));
         icons.addChild(iconButton("close", "xray.single.close", "xray.single.close", btn -> this.onClose()));
 
-        panel.addChild(SpacerElement.height(18));
+        panel.addChild(SpacerElement.height(10));
 
         panel.addChild(Button.builder(Component.translatable("xray.input.add"), (btn) -> {
                     minecraft.setScreen(new FindBlockScreen());
@@ -111,11 +109,42 @@ public class ScanManageScreen extends GuiBase {
                 })
                 .size(120, 20)
                 .tooltip(Tooltip.create(Component.translatable("xray.tooltips.distance")))
-                .build(), s -> s.paddingTop(8));
+                .build(), s -> s.paddingTop(4));
+
+        LootTracker loot = ScanController.INSTANCE.loot;
+        Button lootFilter = Button.builder(lootFilterLabel(loot), btn -> {
+                    loot.cycleFilter();
+                    btn.setMessage(lootFilterLabel(loot));
+                })
+                .size(120, 20)
+                .tooltip(Tooltip.create(Component.translatable("xray.tooltips.loot_filter")))
+                .build();
+        lootFilter.active = loot.isEnabled();
+
+        Button lootToggle = Button.builder(lootToggleLabel(loot), btn -> {
+                    loot.toggle();
+                    btn.setMessage(lootToggleLabel(loot));
+                    lootFilter.active = loot.isEnabled();
+                })
+                .size(120, 20)
+                .tooltip(Tooltip.create(Component.translatable(loot.isSupported() ? "xray.tooltips.show_loot" : "xray.loot.unsupported")))
+                .build();
+        lootToggle.active = loot.isSupported();
+
+        panel.addChild(lootToggle, s -> s.paddingTop(4));
+        panel.addChild(lootFilter);
 
         panel.setPosition(getWidth() / 2 + 79, getHeight() / 2 - 80);
         panel.arrangeElements();
         panel.visitWidgets(this::addRenderableWidget);
+    }
+
+    private static Component lootToggleLabel(LootTracker loot) {
+        return Component.translatable("xray.input.show-loot", CommonComponents.optionStatus(loot.isEnabled()));
+    }
+
+    private static Component lootFilterLabel(LootTracker loot) {
+        return Component.translatable("xray.input.loot-filter", loot.filter().label());
     }
 
     private TriStateCheckbox.State visibleEnabledState() {
@@ -311,7 +340,8 @@ public class ScanManageScreen extends GuiBase {
 
             ScanSlot(ScanType entry) {
                 this.entry = entry;
-                this.icon = entry instanceof BlockScanType blockScanType ? new ItemStack(blockScanType.block) : ItemStack.EMPTY;
+                Block block = entry.displayBlock();
+                this.icon = block == null ? ItemStack.EMPTY : new ItemStack(block);
 
                 // Built with an empty label so only the box renders; the checkbox copies its label at
                 // construction, so setting the message afterwards only changes what the narrator reads.

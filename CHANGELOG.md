@@ -1,3 +1,36 @@
+## [26.1.2.1-atm11]
+
+A fork of 26.1.0.2 built for All the Mods 11 1.0.0 (Minecraft 26.1.2, NeoForge 26.1.2.130).
+
+### Added
+
+- Loot: shows every loot container in range, with separate colors for the ones you have and haven't opened. Needs Lootr
+  - Filter between all, unlooted and looted
+  - Buttons for both in the XRay menu, and keys for both (`;` toggles loot, `'` changes the filter)
+  - Covers everything Lootr handles, including minecarts, item frames, pots, suspicious blocks and other mods' containers
+  - The overlay shows how many of each are in range
+  - Colors can be changed in `xray-client.json`
+- Scan list entries can be a block tag (`xray:block_tag`), which covers every block in it
+
+### Changed
+
+- The default list has one entry per ore material (`c:ores/*`) instead of one per block, with sensible colors
+- Turning XRay on for the first time uses the default list, rather than showing nothing until the menu has been opened
+- Rewrote scanning:
+  - Checking a block no longer gets slower with every block on the list
+  - Parts of a chunk that can't contain anything on the list are skipped without looking at their blocks
+  - Outlines are built on the scanner threads instead of the render thread
+- Rewrote rendering:
+  - Edges shared between blocks are drawn once, and edges in a row are drawn as a single line. It looks the same
+  - All outlines share one vertex buffer and transform, so there are only a few draw calls
+- Changing a setting keeps the current outlines on screen until the new ones are ready
+
+### Fixed
+
+- Allthemodium, vibranium and unobtainium ores missing from the default list
+- Block changes on the singleplayer server's thread modifying outlines while they were being drawn
+- Outlines not updating when a block changed while its chunk was being scanned, or when the server sent a chunk again
+
 ## [26.1.0.2]
 
 ### Added
