@@ -5,7 +5,9 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.system.MemoryUtil;
+import pro.mikey.xray.core.mesh.EdgeBuffer;
 import pro.mikey.xray.core.mesh.LineBuffer;
+import pro.mikey.xray.core.mesh.MeshBuffer;
 import pro.mikey.xray.core.mesh.SectionOutliner;
 
 import java.nio.ByteBuffer;
@@ -14,7 +16,6 @@ import java.util.List;
 
 /// Scans one chunk and builds its outlines, leaving nothing for the render thread to do but upload them
 final class ChunkScanTask implements Runnable {
-    private static final float LINE_WIDTH = 1F;
     // Short enough that most of a chunk above and below the screen gets skipped, without needing many more draws
     private static final int SECTIONS_PER_SLICE = 2;
     private static final ThreadLocal<Workspace> WORKSPACE = ThreadLocal.withInitial(Workspace::new);
@@ -48,7 +49,8 @@ final class ChunkScanTask implements Runnable {
 
     private Result scan(int chunkX, int chunkZ) {
         Workspace workspace = WORKSPACE.get();
-        LineBuffer lines = workspace.lines;
+        MeshBuffer lines = this.session.quads() ? workspace.quads : workspace.edges;
+        workspace.lines = lines;
         SectionOutliner outliner = workspace.outliner;
         lines.reset();
         workspace.resetHeight();
@@ -101,7 +103,9 @@ final class ChunkScanTask implements Runnable {
     private static final class Workspace implements SectionOutliner.LineSink {
         private final SectionScanner scanner = new SectionScanner();
         private final SectionOutliner outliner = new SectionOutliner();
-        private final LineBuffer lines = new LineBuffer(4096);
+        private final MeshBuffer edges = new EdgeBuffer(4096);
+        private final MeshBuffer quads = new LineBuffer(256);
+        private MeshBuffer lines = this.edges;
         private int minY;
         private int maxY;
 
@@ -112,7 +116,7 @@ final class ChunkScanTask implements Runnable {
 
         @Override
         public void line(int x, int y, int z, int axis, int length, int color) {
-            this.lines.axisLine(x, y, z, axis, length, color, LINE_WIDTH);
+            this.lines.add(x, y, z, axis, length, color);
             this.minY = Math.min(this.minY, y);
             this.maxY = Math.max(this.maxY, axis == 1 ? y + length : y);
         }

@@ -9,10 +9,17 @@ import pro.mikey.xray.core.loot.LootSource;
 public class Compatability {
     private static final Logger LOGGER = LoggerFactory.getLogger(Compatability.class);
 
+    private static boolean irisLoaded = false;
+
     public static void init() {
-        if (XRay.XPLAT.isModLoaded("iris")) {
+        irisLoaded = XRay.XPLAT.isModLoaded("iris");
+        if (irisLoaded) {
             IrisCompat.init();
         }
+    }
+
+    public static boolean isShaderPackInUse() {
+        return irisLoaded && IrisCompat.isShaderPackInUse();
     }
 
     /// @return null when nothing installed can tell loot containers apart

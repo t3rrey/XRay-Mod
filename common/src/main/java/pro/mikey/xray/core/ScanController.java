@@ -15,6 +15,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import org.jetbrains.annotations.Nullable;
 import pro.mikey.xray.XRay;
+import pro.mikey.xray.compat.Compatability;
 import pro.mikey.xray.core.loot.LootTracker;
 import pro.mikey.xray.core.scanner.ScanStore;
 
@@ -182,13 +183,23 @@ public enum ScanController {
             current = null;
         }
 
+        // Shader packs can be switched at any time, and need the outlines in a different format
+        boolean quads = Compatability.isShaderPackInUse();
+        if (current != null && current.quads() != quads) {
+            this.reset();
+            current = null;
+        }
+
         if (force || this.tableOutdated || current == null) {
             this.tableOutdated = false;
 
             // Chunks keep their current outlines until the new scan replaces them, so nothing flickers
             BlockColorTable table = BlockColorTable.build(this.scanStore.activeScanTargets(), this.isLavaActive());
-            this.session = new ScanSession(table, this.isOutliningVeins(), current == null ? centre.x() : current.originX(), current == null ? centre.z() : current.originZ());
+            this.session = new ScanSession(table, this.isOutliningVeins(), quads, current == null ? centre.x() : current.originX(), current == null ? centre.z() : current.originZ());
             this.chunks.values().forEach(TrackedChunk::invalidate);
+            if (current == null) {
+                OutlineRender.setFormat(quads);
+            }
             this.sweepNeeded = true;
         }
 

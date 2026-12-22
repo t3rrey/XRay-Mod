@@ -16,18 +16,22 @@ public final class BlockColorTable {
 
     private final int[] colors;
     private final boolean empty;
+    private final boolean translucent;
 
-    private BlockColorTable(int[] colors, boolean empty) {
+    private BlockColorTable(int[] colors, boolean empty, boolean translucent) {
         this.colors = colors;
         this.empty = empty;
+        this.translucent = translucent;
     }
 
     public static BlockColorTable build(Collection<ScanType> targets, boolean lava) {
         int[] colors = new int[Block.BLOCK_STATE_REGISTRY.size()];
         boolean[] any = new boolean[1];
+        boolean translucent = false;
 
         for (ScanType target : targets) {
             int color = target.colorInt();
+            translucent |= color >>> 24 != 0xFF;
             target.forEachBlock(block -> {
                 if (ScanController.blackList.contains(block)) {
                     return;
@@ -54,7 +58,7 @@ public final class BlockColorTable {
             }
         }
 
-        return new BlockColorTable(colors, !any[0]);
+        return new BlockColorTable(colors, !any[0], translucent);
     }
 
     public int color(BlockState state) {
@@ -63,6 +67,11 @@ public final class BlockColorTable {
 
     public int color(int stateId) {
         return stateId >= 0 && stateId < this.colors.length ? this.colors[stateId] : NONE;
+    }
+
+    /// Whether any of the colors can be seen through
+    public boolean isTranslucent() {
+        return this.translucent;
     }
 
     public boolean isEmpty() {

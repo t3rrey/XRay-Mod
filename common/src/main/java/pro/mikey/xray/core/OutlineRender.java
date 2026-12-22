@@ -27,14 +27,15 @@ import org.joml.Vector4f;
 import org.lwjgl.system.MemoryStack;
 import pro.mikey.xray.XRay;
 import pro.mikey.xray.core.loot.LootTracker;
+import pro.mikey.xray.core.mesh.EdgeBuffer;
 import pro.mikey.xray.core.mesh.LineBuffer;
 
 import java.util.*;
 
 public class OutlineRender {
-	// Build our own pipeline for no-depth test lines that mimics the vanilla lines pipeline, but with no depth test and no fog.
-	// This is used to draw the outlines of blocks that are being scanned for.
-	public static final RenderPipeline NO_DEPTH_LINES_PIPELINE = RenderPipeline.builder()
+	// Outlines are drawn over everything else, so none of these have a depth test. This one mimics the vanilla lines
+	// pipeline, for loot as it's thicker than a pixel, and for everything when there's a shader pack.
+	public static final RenderPipeline LINES_PIPELINE = RenderPipeline.builder()
 			.withLocation(XRay.id("pipeline/xray_lines"))
 			.withUniform("DynamicTransforms", UniformType.UNIFORM_BUFFER)
 			.withUniform("Projection", UniformType.UNIFORM_BUFFER)
@@ -48,8 +49,12 @@ public class OutlineRender {
 			.withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, false))
 			.build();
 
-	// Keeps the shared index buffer small enough for 16 bit indices, larger draws are split up
-	private static final int MAX_LINES_PER_DRAW = (1 << 16) / LineBuffer.VERTICES_PER_LINE;
+	// Without blending the GPU doesn't have to read back what's already there, and can skip pixels that end up covered
+	public static final RenderPipeline EDGES_PIPELINE = edges("pipeline/xray_edges", ColorTargetState.DEFAULT);
+	public static final RenderPipeline TRANSLUCENT_EDGES_PIPELINE = edges("pipeline/xray_translucent_edges", new ColorTargetState(BlendFunction.TRANSLUCENT));
+
+	// Keeps the index buffer for quads small enough for 16 bit indices, larger draws are split up
+	private static final int MAX_QUADS_PER_DRAW = (1 << 16) / LineBuffer.VERTICES_PER_LINE;
 
 	private static final Vector4f WHITE = new Vector4f(1.0F, 1.0F, 1.0F, 1.0F);
 	private static final Vector3f NO_OFFSET = new Vector3f();
@@ -68,6 +73,20 @@ public class OutlineRender {
 
 	@Nullable
 	private static GpuBuffer noFogBuffer = null;
+
+	private static RenderPipeline edges(String name, ColorTargetState target) {
+		return RenderPipeline.builder()
+				.withLocation(XRay.id(name))
+				.withUniform("DynamicTransforms", UniformType.UNIFORM_BUFFER)
+				.withUniform("Projection", UniformType.UNIFORM_BUFFER)
+				.withVertexShader(XRay.id("core/edges"))
+				.withFragmentShader(XRay.id("core/edges"))
+				.withColorTargetState(target)
+				.withCull(false)
+				.withVertexFormat(DefaultVertexFormat.POSITION_COLOR, VertexFormat.Mode.DEBUG_LINES)
+				.withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, false))
+				.build();
+	}
 
 	public static void renderBlocks() {
 		ScanController controller = ScanController.INSTANCE;
@@ -98,13 +117,16 @@ public class OutlineRender {
 		);
 		GpuBufferSlice transformSlice = RenderSystem.getDynamicUniforms().writeTransform(transform, WHITE, NO_OFFSET, IDENTITY);
 
-		int largestDraw = loot == null ? 0 : loot.lines();
-		for (int i = 0; i < drawCount; i++) {
-			largestDraw = Math.max(largestDraw, draws[i * 2 + 1]);
+		int largestQuadDraw = loot == null ? 0 : loot.lines();
+		if (session.quads()) {
+			for (int i = 0; i < drawCount; i++) {
+				largestQuadDraw = Math.max(largestQuadDraw, Math.min(draws[i * 2 + 1], MAX_QUADS_PER_DRAW));
+			}
 		}
 
-		RenderSystem.AutoStorageIndexBuffer indices = RenderSystem.getSequentialBuffer(VertexFormat.Mode.LINES);
-		GpuBuffer indexBuffer = indices.getBuffer(largestDraw * LineBuffer.INDICES_PER_LINE);
+		// Getting this can grow the buffer, which isn't possible during the render pass
+		RenderSystem.AutoStorageIndexBuffer quadIndices = RenderSystem.getSequentialBuffer(VertexFormat.Mode.LINES);
+		GpuBuffer quadIndexBuffer = largestQuadDraw == 0 ? null : quadIndices.getBuffer(largestQuadDraw * LineBuffer.INDICES_PER_LINE);
 
 		GpuTextureView colorTextureView = Minecraft.getInstance().getMainRenderTarget().getColorTextureView();
 		GpuTextureView depthTextureView = Minecraft.getInstance().getMainRenderTarget().getDepthTextureView();
@@ -113,29 +135,52 @@ public class OutlineRender {
 				.createCommandEncoder()
 				.createRenderPass(() -> "xray", colorTextureView, OptionalInt.empty(), depthTextureView, OptionalDouble.empty())) {
 
-			renderPass.setPipeline(NO_DEPTH_LINES_PIPELINE);
-			RenderSystem.bindDefaultUniforms(renderPass);
-			// Outlines stay fully visible however far into the fog they are
-			renderPass.setUniform("Fog", noFog());
-			renderPass.setUniform("DynamicTransforms", transformSlice);
-			renderPass.setIndexBuffer(indexBuffer, indices.type());
-
-			if (drawCount > 0) {
-				OutlineArena.Page page = null;
-				for (int i = 0; i < drawCount; i++) {
-					if (drawPages[i] != page) {
-						page = drawPages[i];
-						renderPass.setVertexBuffer(0, page.buffer);
-					}
-
-					renderPass.drawIndexed(draws[i * 2] * LineBuffer.VERTICES_PER_LINE, 0, draws[i * 2 + 1] * LineBuffer.INDICES_PER_LINE, 1);
-				}
+			if (drawCount > 0 && !session.quads()) {
+				renderPass.setPipeline(session.table().isTranslucent() ? TRANSLUCENT_EDGES_PIPELINE : EDGES_PIPELINE);
+				RenderSystem.bindDefaultUniforms(renderPass);
+				renderPass.setUniform("DynamicTransforms", transformSlice);
+				drawOutlines(renderPass, drawCount, false);
 			}
 
-			// Last, so loot shows over everything else
-			if (loot != null) {
-				renderPass.setVertexBuffer(0, loot.buffer());
-				renderPass.drawIndexed(0, 0, loot.lines() * LineBuffer.INDICES_PER_LINE, 1);
+			if (quadIndexBuffer != null) {
+				renderPass.setPipeline(LINES_PIPELINE);
+				RenderSystem.bindDefaultUniforms(renderPass);
+				// Outlines stay fully visible however far into the fog they are
+				renderPass.setUniform("Fog", noFog());
+				renderPass.setUniform("DynamicTransforms", transformSlice);
+				renderPass.setIndexBuffer(quadIndexBuffer, quadIndices.type());
+
+				if (session.quads()) {
+					drawOutlines(renderPass, drawCount, true);
+				}
+
+				// Last, so loot shows over everything else
+				if (loot != null) {
+					renderPass.setVertexBuffer(0, loot.buffer());
+					renderPass.drawIndexed(0, 0, loot.lines() * LineBuffer.INDICES_PER_LINE, 1);
+				}
+			}
+		}
+	}
+
+	private static void drawOutlines(RenderPass renderPass, int drawCount, boolean quads) {
+		OutlineArena.Page page = null;
+		for (int i = 0; i < drawCount; i++) {
+			if (drawPages[i] != page) {
+				page = drawPages[i];
+				renderPass.setVertexBuffer(0, page.buffer);
+			}
+
+			int start = draws[i * 2];
+			int lines = draws[i * 2 + 1];
+			if (!quads) {
+				renderPass.draw(start * EdgeBuffer.VERTICES_PER_LINE, lines * EdgeBuffer.VERTICES_PER_LINE);
+				continue;
+			}
+
+			for (int done = 0; done < lines; done += MAX_QUADS_PER_DRAW) {
+				int count = Math.min(lines - done, MAX_QUADS_PER_DRAW);
+				renderPass.drawIndexed((start + done) * LineBuffer.VERTICES_PER_LINE, 0, count * LineBuffer.INDICES_PER_LINE, 1);
 			}
 		}
 	}
@@ -167,30 +212,19 @@ public class OutlineRender {
 					continue;
 				}
 
-				int start = part.start;
-				int remaining = part.lines;
-
-				// Carry on with the previous draw when this follows straight on from it
-				if (start == end && outline.slot.page() == page) {
-					int added = Math.min(remaining, MAX_LINES_PER_DRAW - draws[count * 2 - 1]);
-					draws[count * 2 - 1] += added;
-					start += added;
-					remaining -= added;
-				}
-
-				while (remaining > 0) {
+				if (part.start == end && outline.slot.page() == page) {
+					// Carry on with the previous draw when this follows straight on from it
+					draws[count * 2 - 1] += part.lines;
+				} else {
 					if (count * 2 == draws.length) {
 						draws = Arrays.copyOf(draws, draws.length * 2);
 						drawPages = Arrays.copyOf(drawPages, drawPages.length * 2);
 					}
 
-					int lines = Math.min(remaining, MAX_LINES_PER_DRAW);
-					draws[count * 2] = start;
-					draws[count * 2 + 1] = lines;
+					draws[count * 2] = part.start;
+					draws[count * 2 + 1] = part.lines;
 					drawPages[count] = outline.slot.page();
 					count++;
-					start += lines;
-					remaining -= lines;
 				}
 
 				end = part.start + part.lines;
@@ -248,6 +282,11 @@ public class OutlineRender {
 			OUTLINES.remove(chunk.outline);
 			chunk.outline = null;
 		}
+	}
+
+	/// Only when there aren't any outlines
+	static void setFormat(boolean quads) {
+		ARENA.setLineBytes(quads ? LineBuffer.LINE_BYTES : EdgeBuffer.LINE_BYTES);
 	}
 
 	static void clear() {

@@ -4,6 +4,7 @@ package pro.mikey.xray.core;
 /// tell it's out of date by comparing the instance.
 ///
 /// @param joined  whether touching blocks get one outline around them
+/// @param quads   whether outlines are in the format of the game's own lines, for shader packs, instead of the faster one
 /// @param originX chunk that outlines are positioned relative to, which keeps the coordinates small enough for floats
-record ScanSession(BlockColorTable table, boolean joined, int originX, int originZ) {
+record ScanSession(BlockColorTable table, boolean joined, boolean quads, int originX, int originZ) {
 }

@@ -59,7 +59,9 @@ public class XRayNeoForge {
 	}
 
 	public void registerPipeline(RegisterRenderPipelinesEvent event) {
-		event.registerPipeline(OutlineRender.NO_DEPTH_LINES_PIPELINE);
+		event.registerPipeline(OutlineRender.LINES_PIPELINE);
+		event.registerPipeline(OutlineRender.EDGES_PIPELINE);
+		event.registerPipeline(OutlineRender.TRANSLUCENT_EDGES_PIPELINE);
 	}
 
 	public void tickEnd(ClientTickEvent.Post event) {

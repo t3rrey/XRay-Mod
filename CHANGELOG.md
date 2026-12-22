@@ -24,6 +24,8 @@ A fork of 26.1.0.2 built for All the Mods 11 1.0.0 (Minecraft 26.1.2, NeoForge 2
 - Rewrote rendering:
   - Edges shared between blocks are drawn once, and edges in a row are drawn as a single line
   - Parts of a chunk above or below the screen are skipped
+  - Outlines are drawn as actual lines rather than quads, which is a third of the size and a lot faster on Macs. They're still quads with a shader pack, as those expect the game's own lines
+  - Outlines are only blended when a color is see-through
   - Outlines share a few large vertex buffers and one transform, and neighbouring ones are drawn together
 - Changing a setting keeps the current outlines on screen until the new ones are ready
 
